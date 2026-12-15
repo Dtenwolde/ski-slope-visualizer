@@ -7,6 +7,8 @@ export const ACCENT = css.getPropertyValue('--accent').trim();
 const QUERY = '#c2185b';   // what the SQL console draws
 
 export const SWITZERLAND = [[5.9, 45.8], [10.55, 47.85]];
+export const NARROW = matchMedia('(max-width: 860px) and (orientation: portrait), (max-height: 500px)');   // the small-screen layouts (see style.css)
+export const TOUCH = matchMedia('(pointer: coarse)').matches;
 
 /**
  * The ways to colour the runs. Each class has a fixed key and a fixed colour, so a filter
@@ -83,6 +85,14 @@ export function createMap() {
     ] },
   });
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }));
+  // On a small map the opened credits would cover a good part of it: they start folded behind the ⓘ.
+  if (NARROW.matches) {
+    map.once('load', () => {
+      const credits = map.getContainer().querySelector('.maplibregl-ctrl-attrib');
+      credits?.classList.remove('maplibregl-compact-show');
+      credits?.removeAttribute('open');
+    });
+  }
   return map;
 }
 
@@ -155,9 +165,9 @@ export function addLayers(map) {
         paint: { 'circle-radius': 17, 'circle-opacity': 0, 'circle-stroke-color': ACCENT, 'circle-stroke-width': 3 } });
   add({ id: 'hover-dot', type: 'circle', source: 'hover', filter: ['==', ['get', 'kind'], 'dot'],
         paint: { 'circle-color': '#191919', 'circle-radius': 6, 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 2.5 } });
-  // Wide and invisible: the pointer only has to come near a run.
+  // Wide and invisible: the pointer only has to come near a run. A finger is wider than a mouse.
   add({ id: 'run-hit', type: 'line', source: 'runs', filter: isLine,
-        paint: { 'line-color': '#000000', 'line-opacity': 0, 'line-width': 16 } });
+        paint: { 'line-color': '#000000', 'line-opacity': 0, 'line-width': TOUCH ? 30 : 16 } });
 }
 
 export const setData = (map, source, data) => map.getSource(source).setData(data ?? EMPTY);

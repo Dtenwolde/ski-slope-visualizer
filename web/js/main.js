@@ -2,7 +2,7 @@
 // that DuckDB-WASM runs in this tab.
 import { $, h, fmt, metres, degrees, debounce, collection, bounds, runTitle, locator } from './util.js';
 import { startDuckDB, sql, check } from './db.js';
-import { createMap, addLayers, applyMode, setData, setVisible, pin, ink, MODES, DANGER, SWITZERLAND } from './map.js';
+import { createMap, addLayers, applyMode, setData, setVisible, pin, ink, MODES, DANGER, TOUCH } from './map.js';
 import { lineChart } from './chart.js';
 import { loadOverview, loadForecast, loadBulletin, createEmptyTables, sky } from './weather.js';
 import { buildGraph, nearestNode, findRoute, findReach, TIERS } from './route.js';
@@ -38,6 +38,13 @@ const map = createMap();
 const mapLoaded = new Promise((resolve) => map.on('load', resolve));
 const dataUrl = (name) => new URL(`data/${name}.parquet`, location.href).href;
 const firstLine = (error) => String(error.message ?? error).split('\n')[0];
+const CLICK = TOUCH ? 'Tap' : 'Click';
+
+/** Moves the camera to a box, with room around it: less room on a small map, where fixed margins would not fit. */
+function fitTo(box, { padding, ...options }) {
+  const { clientWidth, clientHeight } = map.getContainer();
+  map.fitBounds(box, { padding: Math.min(padding, Math.floor(Math.min(clientWidth, clientHeight) / 6)), ...options });
+}
 
 // ---------------------------------------------------------------- status and address
 // The line under the search says what is being loaded and what went wrong, and is gone
@@ -323,7 +330,7 @@ async function showRunById(id, { fit = true } = {}) {
     SELECT ${RUN_COLUMNS}, ST_XMin(geometry) AS w, ST_YMin(geometry) AS s, ST_XMax(geometry) AS e, ST_YMax(geometry) AS n
     FROM runs WHERE id = ?`, [id]);
   if (!run) return false;
-  if (fit) map.fitBounds([[run.w, run.s], [run.e, run.n]], { padding: 120, maxZoom: 14.5, pitch: 50 });
+  if (fit) fitTo([[run.w, run.s], [run.e, run.n]], { padding: 120, maxZoom: 14.5, pitch: 50 });
   await showRun(run);
   return true;
 }
@@ -507,7 +514,7 @@ function drawAddStop() {
   const button = $('add-stop');
   button.firstElementChild.textContent = letter(count);
   button.lastElementChild.textContent = state.picking
-    ? `Click the map to set ${['the start', 'the end'][count] ?? 'the next stop'}`
+    ? `${CLICK} the map to set ${['the start', 'the end'][count] ?? 'the next stop'}`
     : ['Add a start', 'Add an end'][count] ?? 'Add another stop';
   button.classList.toggle('active', state.picking);
   button.hidden = count >= MAX_STOPS;
@@ -666,7 +673,7 @@ async function updateRoute({ fit = false } = {}) {
     }).filter(Boolean));
     if (fit) {
       const box = bounds(shapes.features);
-      if (box) map.fitBounds(box, { padding: 90, maxZoom: 14.5 });
+      if (box) fitTo(box, { padding: 90, maxZoom: 14.5 });
     }
     return { parts };
   } catch (error) {
@@ -741,7 +748,7 @@ const sqlConsole = initConsole({
   draw(features, fit) {
     setData(map, 'query', { type: 'FeatureCollection', features });
     const box = fit && bounds(features);
-    if (box) map.fitBounds(box, { padding: 80, maxZoom: 14.5 });
+    if (box) fitTo(box, { padding: 80, maxZoom: 14.5 });
   },
   clear() { setData(map, 'query'); },
   resized() { map.resize(); },
@@ -812,6 +819,7 @@ function wire() {
   }
   drawModeNote();
   drawPresets();
+  $('run-hint').textContent = `${CLICK} a run on the map for its length, gradient and elevation profile.`;
   $('run-close').addEventListener('click', closeRun);
 
   for (const key of VIEWS) {
@@ -844,7 +852,7 @@ function wire() {
   });
   const layers = { lifts: ['lifts'], snow: ['snow'], danger: ['danger', 'danger-edge'] };
   $('danger-legend').replaceChildren(...DANGER.map((d) =>
-    h('li', {}, h('span', { class: 'swatch', style: `background: ${d.colour}` }), `${d.level} · ${d.name}`)));
+    h('li', { title: d.name }, h('span', { class: 'swatch', style: `background: ${d.colour}` }), String(d.level), h('span', { class: 'name' }, ` · ${d.name}`))));
   for (const [key, ids] of Object.entries(layers)) {
     const box = $(`layer-${key}`);
     box.checked = state.layers[key];
@@ -881,22 +889,47 @@ function wire() {
   map.on('moveend', count);
 
   const tip = $('tip');
+  const showTip = (hit, point) => {
+    if (!hit) { tip.hidden = true; return; }
+    const [title, about] = describe(hit, point);
+    tip.replaceChildren(h('strong', {}, title), h('span', {}, about));
+    tip.hidden = false;
+    // beside the pointer, and inside the map
+    const { clientWidth, clientHeight } = map.getContainer();
+    tip.style.left = `${Math.max(4, Math.min(point.x + 14, clientWidth - tip.offsetWidth - 4))}px`;
+    tip.style.top = `${Math.max(4, Math.min(point.y + 14, clientHeight - tip.offsetHeight - 4))}px`;
+  };
   map.on('mousemove', (event) => {
     const hit = state.picking ? null : topmost(event.point);
     map.getCanvas().style.cursor = hit && hit.layer.id !== 'danger' ? 'pointer' : '';
-    if (!hit) { tip.hidden = true; return; }
-    const [title, about] = describe(hit, event.point);
-    tip.replaceChildren(h('strong', {}, title), h('span', {}, about));
-    tip.hidden = false;
-    tip.style.left = `${event.point.x + 14}px`;
-    tip.style.top = `${event.point.y + 14}px`;
+    showTip(hit, event.point);
   });
   map.on('mouseout', () => { tip.hidden = true; });
+  map.on('movestart', () => { tip.hidden = true; });
   map.on('click', (event) => {
     if (state.picking) { addStop(event.lngLat.lng, event.lngLat.lat); return; }
     const hit = topmost(event.point);
     if (hit?.layer.id === 'run-hit') showRun(hit.properties);
     else if (hit?.layer.id === 'snow') selectArea(hit.properties.id);
+    else showTip(hit, event.point);     // nothing to open: say what it is, which is all a finger gets to see of it
+  });
+
+  // The bar between the map and the panel on a narrow screen: dragged, it shares out the height.
+  const handle = $('handle');
+  const split = (y) => $('app').style.setProperty('--map-height', `${Math.max(90, Math.min(y, innerHeight - 170))}px`);
+  handle.addEventListener('pointerdown', (event) => {
+    handle.setPointerCapture(event.pointerId);
+    const move = (e) => split(e.clientY - handle.offsetHeight / 2);
+    const stop = () => handle.removeEventListener('pointermove', move);
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', stop, { once: true });
+    handle.addEventListener('pointercancel', stop, { once: true });
+  });
+  handle.addEventListener('keydown', (event) => {
+    const step = { ArrowUp: -40, ArrowDown: 40 }[event.key];
+    if (!step) return;
+    split($('map').offsetHeight + step);
+    event.preventDefault();
   });
 }
 

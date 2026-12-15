@@ -7,7 +7,8 @@
     "build": "mkdir -p data web/data && duckdb data/ski.duckdb -f scripts/prepare.sql && duckdb data/ski.duckdb -f scripts/derive.sql && duckdb data/ski.duckdb -f scripts/export.sql && duckdb -f scripts/check.sql",
     "share": "duckdb data/ski.duckdb -f scripts/share.sql",
     "serve": "node scripts/serve.mjs",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "phone": "node scripts/phone.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.66.0"

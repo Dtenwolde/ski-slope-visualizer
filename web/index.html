@@ -15,13 +15,13 @@
       <img src="logo.svg" width="36" height="36" alt="">
       <h1>Swiss ski runs</h1>
       <button id="copy-link" type="button" title="Copies an address that opens this same view: area, colouring, run, route and camera">Copy link</button>
+      <!-- Under the title on a wide screen; in its place, between the logo and the button, on a phone. -->
+      <div id="search-box">
+        <input id="search" type="search" placeholder="Search a ski area or a run" autocomplete="off" spellcheck="false"
+               aria-label="Search a ski area or a run" aria-controls="search-results">
+        <ul id="search-results" hidden></ul>
+      </div>
     </header>
-
-    <div id="search-box">
-      <input id="search" type="search" placeholder="Search a ski area or a run" autocomplete="off" spellcheck="false"
-             aria-label="Search a ski area or a run" aria-controls="search-results">
-      <ul id="search-results" hidden></ul>
-    </div>
 
     <!-- What is being loaded and what went wrong; nothing otherwise. -->
     <p id="status" role="status">Starting…</p>
@@ -106,6 +106,9 @@
       <a href="https://www.slf.ch">SLF</a>. Licences: ⓘ on the map.
     </footer>
   </aside>
+
+  <!-- On a narrow screen the map sits above the panel, and this bar between them is dragged to share the height. -->
+  <div id="handle" role="separator" aria-orientation="horizontal" aria-label="Drag to give the map or the panel more room" tabindex="0"></div>
 
   <div id="stage">
     <div id="map">
