@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Swiss ski runs</title>
+<link rel="icon" type="image/svg+xml" href="logo.svg">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app" class="viz-root">
+  <aside id="panel">
+    <header class="top">
+      <img src="logo.svg" width="36" height="36" alt="">
+      <h1>Swiss ski runs</h1>
+      <button id="copy-link" type="button" title="Copies an address that opens this same view: area, colouring, run, route and camera">Copy link</button>
+    </header>
+
+    <div id="search-box">
+      <input id="search" type="search" placeholder="Search a ski area or a run" autocomplete="off" spellcheck="false"
+             aria-label="Search a ski area or a run" aria-controls="search-results">
+      <ul id="search-results" hidden></ul>
+    </div>
+
+    <!-- What is being loaded and what went wrong; nothing otherwise. -->
+    <p id="status" role="status">Starting…</p>
+
+    <!-- The panel shows one of these at a time. A click on the map switches to the one it concerns. -->
+    <div id="tabs" role="tablist" aria-label="What the panel shows">
+      <button type="button" role="tab" id="tab-areas" data-view="areas" aria-controls="view-areas" aria-selected="true">Ski areas</button>
+      <button type="button" role="tab" id="tab-runs" data-view="runs" aria-controls="view-runs" aria-selected="false">Runs</button>
+      <button type="button" role="tab" id="tab-route" data-view="route" aria-controls="view-route" aria-selected="false">Route</button>
+    </div>
+
+    <section id="view-areas" class="view" role="tabpanel" aria-labelledby="tab-areas">
+      <div id="area-list">
+        <table id="areas">
+          <thead><tr>
+            <th data-sort="name" title="Sort by name">Area</th>
+            <th data-sort="km" title="Kilometres of downhill runs">km</th>
+            <th data-sort="snow_next_cm" title="Snow forecast for the top of the area over today and the next two days, in cm (Open-Meteo)">New snow</th>
+            <th data-sort="snow_depth_cm" title="Snow depth in cm, measured at the nearest SLF station within 15 km">Depth</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+        <p class="note">Snow in cm: forecast for the next three days, and the depth measured nearby. Areas with less than 10 km of runs are found by the search.</p>
+      </div>
+
+      <div id="area-card" hidden>
+        <h2><span id="area-name"></span><button id="area-close" type="button">All areas</button></h2>
+        <div id="area-bar" class="split" role="img"></div>
+        <dl id="area-facts"></dl>
+        <h3>Freezing level over the next five days</h3>
+        <p id="forecast-note" class="note"></p>
+        <div id="frost-chart" class="chart"></div>
+        <table id="forecast">
+          <thead><tr><th>Day</th><th>Sky</th><th title="New snow at the top, cm">Snow</th><th title="Lowest and highest temperature at the top">Top °C</th><th title="Lowest and highest temperature at the base">Base °C</th><th title="Strongest gust at the top, km/h">Gusts</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <details>
+          <summary>Freezing level as a table</summary>
+          <div class="scroll"><table id="frost-table"><thead><tr><th>Time</th><th>Freezing level</th><th>Top</th><th>Base</th></tr></thead><tbody></tbody></table></div>
+        </details>
+      </div>
+    </section>
+
+    <section id="view-runs" class="view" role="tabpanel" aria-labelledby="tab-runs" hidden>
+      <div id="run" hidden>
+        <h2><span id="run-name"></span><button id="run-close" type="button" title="Close this run" aria-label="Close this run">×</button></h2>
+        <dl id="run-facts"></dl>
+        <div id="chart" class="chart"></div>
+        <details>
+          <summary>Elevation profile as a table</summary>
+          <div class="scroll"><table id="profile-table"><thead><tr><th>Distance</th><th>Elevation</th><th>Gradient</th></tr></thead><tbody></tbody></table></div>
+        </details>
+      </div>
+      <p id="run-hint" class="note">Click a run on the map for its length, gradient and elevation profile.</p>
+
+      <div class="field"><span id="mode-label">Colour the runs by</span>
+        <div id="modes" class="segmented" role="radiogroup" aria-labelledby="mode-label"></div>
+      </div>
+      <h3>Runs in view</h3>
+      <table id="stats"><thead><tr></tr></thead><tbody></tbody><tfoot></tfoot></table>
+      <p class="note" id="mode-note"></p>
+      <div class="field"><span id="presets-label">Show</span>
+        <div id="presets" class="chips" role="group" aria-labelledby="presets-label"></div>
+      </div>
+    </section>
+
+    <section id="view-route" class="view" role="tabpanel" aria-labelledby="tab-route" hidden>
+      <p class="note">From one lift or run to another, through as many stops as you like. Lifts go up, runs go down; trains count as lifts.</p>
+      <ol id="stops"></ol>
+      <button id="add-stop" type="button" class="end"><b>A</b><span>Add a start</span></button>
+      <label class="field"><span>I accept</span>
+        <select id="tier"></select>
+      </label>
+      <div id="route-result" role="status"></div>
+      <div id="route-bar" class="split" role="img" hidden></div>
+      <div id="route-steps"></div>
+      <button id="route-clear" type="button" hidden>Clear the route</button>
+    </section>
+
+    <footer>
+      Data: <a href="https://openskimap.org">OpenSkiMap</a>, <a href="https://open-meteo.com/">Open-Meteo</a>,
+      <a href="https://www.slf.ch">SLF</a>. Licences: ⓘ on the map.
+    </footer>
+  </aside>
+
+  <div id="stage">
+    <div id="map">
+      <div id="tip" hidden></div>
+      <div id="layers" class="map-card">
+        <button id="layers-toggle" type="button" aria-expanded="false" aria-controls="layers-list">Layers</button>
+        <div id="layers-list" hidden>
+          <label class="check"><input type="checkbox" id="layer-lifts" checked> Lifts</label>
+          <label class="check"><input type="checkbox" id="layer-snow" checked> New snow forecast (zoomed out)</label>
+          <label class="check"><input type="checkbox" id="layer-danger"> Avalanche danger</label>
+        </div>
+      </div>
+      <div id="danger-key" class="map-card" hidden>
+        <strong>Avalanche danger</strong>
+        <ul id="danger-legend" class="legend"></ul>
+        <p class="note" id="layers-note"></p>
+        <p class="note">Not for decisions in avalanche terrain: read the <a href="https://www.slf.ch" target="_blank" rel="noopener">SLF bulletin</a> itself.</p>
+      </div>
+    </div>
+    <section id="console" class="closed" aria-label="SQL console">
+      <div class="bar">
+        <button id="console-toggle" type="button" aria-expanded="false">SQL console</button>
+        <select id="examples" aria-label="Example queries"><option value="">Examples…</option></select>
+        <button id="console-run" type="button" title="Ctrl or ⌘ + Enter">Run</button>
+        <button id="console-clear" type="button" hidden>Remove from map</button>
+        <span id="console-status" role="status"></span>
+      </div>
+      <!-- How the page works and how fast the engine was: for those who open the console. -->
+      <p id="engine" class="note"></p>
+      <div class="body">
+        <textarea id="sql" spellcheck="false" aria-label="SQL"
+          placeholder="Any DuckDB SQL. A result with a GEOMETRY column is drawn on the map. Tables: runs, lifts, ski_areas, run_profile, run_segments, node, hop, area_weather, avalanche, snow_station; property graph: ski."></textarea>
+        <div id="result" class="scroll"></div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.js"></script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

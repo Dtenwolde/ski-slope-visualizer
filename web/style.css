@@ -1,0 +1,165 @@
+/* The panel is light in both OS modes: its keys have to match the inks on the map, and
+   the basemap is a light one. */
+.viz-root {
+  color-scheme: light;
+  --surface-1: #ffffff;
+  --surface-2: #f5f5f5;
+  --hairline: #e4e4e4;
+  --border: #c9c9c9;
+  --text-primary: #191919;
+  --text-secondary: #666666;
+  --error: #b3261e;
+  --accent: #6a4ce2;          /* route, picking, what the panel points at on the map */
+  --series-1: #257de0;
+  /* Piste colours as on a Swiss piste map. Black is the convention's own ink. */
+  --piste-green: #008a17;
+  --piste-blue: #257de0;
+  --piste-red: #ec4647;
+  --piste-black: #191919;
+  --piste-yellow: #f2a600;
+  --piste-unknown: #8a8a8a;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: #191919; }
+#app { display: grid; grid-template-columns: 420px 1fr; height: 100%; background: var(--surface-1); color: var(--text-primary); }
+/* The header, the search and the tabs stay put; the view under them scrolls on its own. */
+#panel { display: flex; flex-direction: column; min-height: 0; padding: 14px 16px 10px; border-right: 1px solid var(--hairline); }
+.view { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -16px; padding: 4px 16px 16px; }
+#stage { display: grid; grid-template-rows: 1fr auto; min-width: 0; min-height: 0; }
+#map { position: relative; min-width: 0; min-height: 0; }
+#map.picking canvas { cursor: crosshair !important; }
+
+h1 { font-size: 18px; margin: 0; }
+h2 { font-size: 14px; margin: 12px 0 6px; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+h3 { font-size: 12px; font-weight: 600; margin: 14px 0 4px; }
+.top { display: flex; gap: 10px; align-items: center; }
+.top h1 { flex: 1; }
+.top img { flex: none; }
+.note, #status, footer { color: var(--text-secondary); font-size: 12px; }
+.note { margin: 6px 0 0; }
+#status { margin: 8px 0 0; white-space: pre-line; }
+#status.error, .error { color: var(--error); }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92em; }
+a { color: inherit; }
+footer { padding-top: 8px; border-top: 1px solid var(--hairline); }
+
+button, select, input, textarea { font: inherit; color: var(--text-primary); }
+button { padding: 3px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); cursor: pointer; white-space: nowrap; }
+button:hover { background: #ebebeb; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, svg:focus-visible { outline: 2px solid var(--series-1); outline-offset: 1px; }
+select, input[type=search], textarea { padding: 5px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); width: 100%; }
+.field { display: grid; gap: 3px; font-size: 12px; color: var(--text-secondary); margin-top: 10px; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chips button { font-size: 12px; padding: 2px 8px; border-radius: 999px; }
+.chips button[aria-pressed=true] { background: var(--text-primary); border-color: var(--text-primary); color: #ffffff; }
+.check { display: flex; gap: 6px; align-items: center; font-size: 13px; margin: 3px 0; }
+
+.segmented { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.segmented button { border: 0; border-radius: 0; background: var(--surface-1); font-size: 12px; padding: 5px 4px; }
+.segmented button + button { border-left: 1px solid var(--border); }
+.segmented button[aria-checked=true] { background: var(--text-primary); color: #ffffff; }
+
+#tabs { display: flex; gap: 2px; margin-top: 10px; border-bottom: 1px solid var(--hairline); }
+#tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; margin-bottom: -1px; padding: 6px 12px; background: none; font-weight: 500; color: var(--text-secondary); }
+#tabs button:hover { color: var(--text-primary); }
+#tabs button[aria-selected=true] { color: var(--text-primary); border-bottom-color: var(--text-primary); }
+/* How many stops the route has, so that it is not forgotten on another tab. */
+#tabs button[data-count]::after { content: attr(data-count); display: inline-block; min-width: 16px; margin-left: 6px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: #ffffff; font-size: 11px; font-weight: 700; line-height: 16px; text-align: center; }
+
+#search-box { position: relative; margin-top: 12px; }
+#search-results { position: absolute; z-index: 10; left: 0; right: 0; top: 100%; margin: 2px 0 0; padding: 4px; list-style: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 4px 14px rgb(0 0 0 / .14); max-height: 320px; overflow-y: auto; }
+#search-results button { display: flex; justify-content: space-between; gap: 10px; width: 100%; border: 0; background: none; text-align: left; padding: 5px 6px; white-space: normal; }
+#search-results button:hover, #search-results button:focus-visible { background: var(--surface-2); }
+#search-results small { color: var(--text-secondary); white-space: nowrap; }
+#search-results li.none { padding: 5px 6px; color: var(--text-secondary); font-size: 12px; }
+
+table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 4px 0 4px 8px; border-bottom: 1px solid var(--hairline); white-space: nowrap; }
+th { font-weight: 500; font-size: 12px; color: var(--text-secondary); }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+tfoot td { font-weight: 600; border-bottom: 0; }
+th[data-sort] { cursor: pointer; user-select: none; }
+th[data-sort]:hover { color: var(--text-primary); }
+th[aria-sort=ascending]::after { content: " ▲"; font-size: 9px; }
+th[aria-sort=descending]::after { content: " ▼"; font-size: 9px; }
+#areas thead th { position: sticky; top: -4px; padding-top: 8px; background: var(--surface-1); }
+#areas td:first-child { max-width: 215px; overflow: hidden; text-overflow: ellipsis; }
+#areas tbody tr { cursor: pointer; }
+#areas tbody tr:hover, #areas tbody tr:focus-visible { background: var(--surface-2); }
+#areas td small { color: var(--text-secondary); }
+.scroll { max-height: 180px; overflow-y: auto; }
+
+.key { display: inline-block; width: 18px; height: 0; border-top: 3px solid; vertical-align: middle; margin-right: 6px; }
+.key.dashed { border-top-style: dashed; }
+.swatch { display: inline-block; width: 11px; height: 11px; border: 1px solid rgb(0 0 0 / .45); border-radius: 2px; vertical-align: -1px; margin-right: 5px; }
+.legend { list-style: none; margin: 4px 0 0; padding: 0; font-size: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 1px 10px; }
+
+dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 6px 0 10px; font-size: 13px; }
+dt { color: var(--text-secondary); }
+dd { margin: 0; font-variant-numeric: tabular-nums; }
+h2 button { flex: none; font-size: 12px; font-weight: 400; }
+#run-close { border: 0; background: none; padding: 0 6px; font-size: 18px; line-height: 1; color: var(--text-secondary); }
+#run-close:hover { color: var(--text-primary); }
+#run { padding-bottom: 12px; margin-bottom: 4px; border-bottom: 1px solid var(--hairline); }
+/* Kilometres by piste colour, as one bar. */
+.split { display: flex; gap: 2px; height: 8px; margin: 8px 0 4px; }
+.split span { border-radius: 2px; min-width: 2px; }
+
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; height: auto; }
+.chart .axis text, .chart .ref text { font-size: 11px; fill: var(--text-secondary); }
+.chart .grid line { stroke: var(--hairline); stroke-width: 1; }
+.chart .ref line { stroke: var(--text-secondary); stroke-width: 1; stroke-dasharray: 4 3; }
+.tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--hairline); border-radius: 6px; padding: 4px 8px; font-size: 12px; box-shadow: 0 2px 8px rgb(0 0 0 / .12); white-space: nowrap; }
+.tip strong { display: block; font-size: 13px; }
+.tip span { display: block; color: var(--text-secondary); }
+#tip { z-index: 5; max-width: 320px; white-space: normal; }
+details { margin-top: 8px; font-size: 12px; }
+details table { margin-top: 4px; }
+summary { cursor: pointer; }
+
+#stops { list-style: none; margin: 8px 0 4px; padding: 0; display: grid; gap: 4px; }
+#stops li { display: flex; gap: 8px; align-items: center; padding: 5px 4px 5px 8px; border: 1px solid var(--hairline); border-radius: 6px; font-size: 13px; }
+#stops li span { flex: 1; min-width: 0; }
+#stops li button { border: 0; background: none; padding: 0 6px; font-size: 16px; line-height: 1; color: var(--text-secondary); }
+#stops li button:hover { color: var(--text-primary); }
+#add-stop { width: 100%; margin-top: 4px; }
+.end { display: flex; gap: 8px; align-items: center; text-align: left; white-space: normal; padding: 5px 8px; background: var(--surface-1); }
+.end b, #stops b, .pin { display: inline-grid; place-items: center; width: 20px; height: 20px; flex: none; border-radius: 50%; background: var(--accent); color: #ffffff; font-size: 12px; font-weight: 700; }
+.end.active { border-color: var(--accent); box-shadow: 0 0 0 2px rgb(106 76 226 / .25); }
+.pin { width: 24px; height: 24px; border: 2px solid #ffffff; box-shadow: 0 1px 4px rgb(0 0 0 / .4); cursor: grab; }
+#route-result { font-size: 13px; margin-top: 10px; }
+#route-clear { margin-top: 12px; }
+/* One part of the route, from one stop to the next: a line that opens into its steps. */
+.part { margin-top: 10px; font-size: 13px; }
+.part b { font-weight: 600; }
+.part small { display: block; color: var(--text-secondary); font-size: 12px; }
+.part summary small { margin-left: 15px; }
+.part ol { margin: 6px 0 4px; padding-left: 30px; }
+.part li { padding: 2px 4px; border-radius: 4px; }
+.part li small { display: inline; }
+.part li:hover, .part li:focus-visible { background: var(--surface-2); outline: none; }
+
+/* Small cards on the map: the layer switches, and the avalanche key while that layer is on. */
+.map-card { position: absolute; z-index: 4; left: 10px; background: var(--surface-1); border-radius: 8px; box-shadow: 0 0 0 2px rgb(0 0 0 / .1); font-size: 13px; }
+#layers { top: 10px; }
+#layers-toggle { border: 0; background: none; padding: 6px 12px; font-weight: 500; }
+#layers-list { padding: 0 12px 8px; }
+#danger-key { bottom: 10px; width: 250px; padding: 8px 12px 10px; }
+
+#console { border-top: 1px solid var(--hairline); background: var(--surface-1); min-width: 0; }
+#console .bar { display: flex; gap: 8px; align-items: center; padding: 6px 10px; }
+#console .bar select { width: auto; max-width: 260px; padding: 3px 6px; }
+#console-status { font-size: 12px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#engine { margin: 0; padding: 0 10px 8px; }
+#console .body { display: grid; grid-template-columns: minmax(280px, 2fr) 3fr; gap: 10px; height: 250px; padding: 0 10px 10px; }
+#console.closed .body, #console.closed #engine, #console.closed .bar > :not(#console-toggle) { display: none; }
+#sql { resize: none; height: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5; }
+#result { max-height: none; height: 100%; border: 1px solid var(--hairline); border-radius: 6px; }
+#result table { font-size: 12px; }
+#result th, #result td { text-align: left; padding: 3px 10px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+#result td.num, #result th.num { text-align: right; }
+#result th { position: sticky; top: 0; background: var(--surface-2); color: var(--text-primary); }
+#result p { margin: 8px 10px; font-size: 12px; color: var(--text-secondary); }

@@ -1,0 +1,87 @@
+# Builds the data and publishes web/ to GitHub Pages: on every push to main, once a day,
+# and when started by hand (Actions tab, "Run workflow").
+#
+# What the daily run refreshes: the measured snow depths from SLF, which a browser cannot
+# fetch itself. The forecast and the avalanche bulletin are fetched live by the page.
+# The runs and lifts are refreshed once a week (see the cache step).
+name: Build and publish
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '15 7 * * *'    # 07:15 UTC, every day
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; a newer run waits for the one in progress.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  # The same DuckDB as the DuckDB-WASM build that web/js/db.js loads, so the page reads
+  # Parquet files written by its own version.
+  DUCKDB_VERSION: 2.0.1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install DuckDB
+        run: |
+          curl -fsSL "https://github.com/duckdb/duckdb/releases/download/v${DUCKDB_VERSION}/duckdb-cli-linux-amd64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin duckdb
+          duckdb --version
+
+      # The OpenSkiMap dumps are 1 GB and ski runs change slowly: download them once per
+      # ISO week and keep them in the cache in between. To force a fresh download, delete
+      # the cache (Actions tab, Caches) and run the workflow again.
+      - name: Week number, for the cache key
+        id: week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: OpenSkiMap dumps from the cache
+        id: dumps
+        uses: actions/cache@v6
+        with:
+          path: |
+            data/raw/openskimap-runs
+            data/raw/openskimap-areas
+            data/raw/openskimap-lifts
+          key: openskimap-${{ steps.week.outputs.week }}
+
+      - name: Download the OpenSkiMap dumps
+        if: steps.dumps.outputs.cache-hit != 'true'
+        run: sh scripts/fetch.sh openskimap
+
+      - name: Download today's snow depths from SLF
+        run: sh scripts/fetch.sh slf
+
+      # Stops here, leaving yesterday's page up, if a download or a query fails or the
+      # result looks broken (scripts/check.sql).
+      - name: Build the data
+        run: npm run build
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

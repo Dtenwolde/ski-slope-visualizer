@@ -1,0 +1,293 @@
+-- Derived tables, after scripts/prepare.sql:
+--   run_segments  each run cut into stretches of one steepness class
+--   node, hop     lifts and runs as a graph, for routing
+--   runs.described  for a run without a name: where it leads, in a few words
+--   snow_station  SLF's measured snow depths (a snapshot, see scripts/fetch.sh)
+--   ski_area_snow the nearest of those stations for each ski area
+-- Run from the project root:  duckdb data/ski.duckdb -f scripts/derive.sql
+--
+-- Lengths, distances and fractions along a line are taken in the Swiss grid (LV95, metres).
+
+LOAD spatial;
+SET geometry_always_xy = true;
+
+------------------------------------------------------------------------------------------
+-- Steepness along the run
+------------------------------------------------------------------------------------------
+-- The profile has one height every `res` metres (about 25). A single step is noisy, so
+-- the gradient of a step is taken over the steps around it (up to three, about 75 m), and
+-- neighbouring steps of one class become one stretch.
+--
+-- Classes follow the Swiss piste guideline: 2 is what a blue run may have (up to 25 %),
+-- 3 a red one (up to 40 %), 4 and 5 are black territory.
+CREATE OR REPLACE TABLE run_segments AS
+WITH line AS (
+  SELECT r.id AS run_id, r.ski_area_id,
+         lv95(r.geometry)                AS g,
+         w.elevationProfile.heights      AS h,
+         w.elevationProfile.resolution   AS res
+  FROM runs r JOIN runs_world w USING (id)
+  WHERE r.geometry_type = 'LINESTRING' AND len(w.elevationProfile.heights) >= 2
+),
+step AS (
+  SELECT run_id, i,
+         100 * abs(h[greatest(i - 1, 1)] - h[least(i + 2, len(h))])
+             / ((least(i + 2, len(h)) - greatest(i - 1, 1)) * res) AS slope_pct
+  FROM line, unnest(range(1, len(h))) AS t(i)
+),
+classed AS (
+  SELECT *,
+         CASE WHEN slope_pct < 15 THEN 1 WHEN slope_pct < 25 THEN 2 WHEN slope_pct < 40 THEN 3
+              WHEN slope_pct < 60 THEN 4 ELSE 5 END AS steepness
+  FROM step
+),
+marked AS (   -- a stretch begins where the class changes
+  SELECT *,
+         sum((steepness IS DISTINCT FROM previous)::INTEGER) OVER (PARTITION BY run_id ORDER BY i) AS seq
+  FROM (SELECT *, lag(steepness) OVER (PARTITION BY run_id ORDER BY i) AS previous FROM classed)
+),
+stretch AS (
+  SELECT run_id, seq, any_value(steepness) AS steepness, avg(slope_pct) AS slope_pct,
+         min(i) AS first_step, max(i) AS last_step
+  FROM marked
+  GROUP BY run_id, seq
+)
+SELECT s.run_id,
+       l.ski_area_id,
+       s.seq,
+       s.steepness,
+       round(s.slope_pct, 1)                      AS slope_pct,
+       round((s.first_step - 1) * l.res)          AS from_m,
+       round(s.last_step * l.res)                 AS to_m,
+       ST_Transform(ST_LineSubstring(l.g, (s.first_step - 1) / (len(l.h) - 1), s.last_step / (len(l.h) - 1)),
+                    'EPSG:2056', 'EPSG:4326')     AS geometry
+FROM stretch s JOIN line l USING (run_id);
+
+------------------------------------------------------------------------------------------
+-- Lifts and runs as a graph
+------------------------------------------------------------------------------------------
+-- node: a place where one can change from one lift or run to another.
+-- hop:  a piece of a run between two such places (downhill), a lift (uphill, and downhill
+--       too where cabins carry people down), or a few metres on foot.
+-- hop.level says what a skier has to accept to use it: 0 a lift up or a few steps,
+--       1 a green or blue run, 2 red, 3 black, 4 an itinerary or a run of unknown
+--       difficulty, 5 riding a cabin or a train down.
+--
+-- OpenStreetMap does not always join a run to the lift it starts at, so ends that lie within
+-- 30 m of each other are taken for one place, and a run passes a place that lies within 30 m
+-- of its line. A lift station is a large building beside a piste that is mapped as a centre
+-- line (only 72 % of top stations have a run within 30 m), so a station also joins every run
+-- within 60 m, and the nearest run within 150 m.
+
+CREATE OR REPLACE TEMP TABLE piste AS            -- top first
+SELECT id, name, ref, colour, ski_area_id, oneway,
+       CASE WHEN top_first THEN g ELSE ST_Reverse(g) END AS g
+FROM (SELECT *, lv95(geometry) AS g,
+             ST_Z(ST_StartPoint(geometry)) >= ST_Z(ST_EndPoint(geometry)) AS top_first
+      FROM runs
+      WHERE downhill AND geometry_type = 'LINESTRING');
+
+-- A railway comes as many short pieces of track (the Wengernalp line alone as about 120),
+-- and the heights along it are read off a terrain model, which is wrong by metres at
+-- cuttings and bridges. Over a short or level piece that is enough to turn up into down,
+-- so such a piece is ridden either way as a lift; otherwise a train up a mountain would
+-- end at the first piece that seems to point the other way. Only a piece of 150 m or more
+-- that rises 10 m or more, and by 2.5 % or more, counts as going down in one direction.
+CREATE OR REPLACE TEMP TABLE lift_line AS        -- bottom first
+SELECT id, name, lift_type, ski_area_id,
+       -- The pieces of a railway have no names. A place along the track is called by its village.
+       CASE WHEN name IS NULL AND lift_type = 'railway' THEN 'Railway' || coalesce(' at ' || locality, '') END AS track_label,
+       lift_type IN ('cable_car', 'gondola', 'funicular', 'railway', 'mixed_lift') AS rides_down,
+       coalesce(lift_type = 'railway' AND (ST_Length(g) < 150 OR rise < 10 OR rise < 0.025 * ST_Length(g)), false) AS level_track,
+       CASE WHEN bottom_first THEN g ELSE ST_Reverse(g) END AS g
+FROM (SELECT *, lv95(geometry) AS g,
+             ST_Z(ST_StartPoint(geometry)) <= ST_Z(ST_EndPoint(geometry)) AS bottom_first,
+             abs(ST_Z(ST_StartPoint(geometry)) - ST_Z(ST_EndPoint(geometry))) AS rise
+      FROM lifts
+      WHERE status = 'operating' AND ski_area_id IS NOT NULL);
+
+-- Where runs cross or merge without sharing an end.
+CREATE OR REPLACE TEMP TABLE crossing AS
+WITH part AS (
+  SELECT unnest(ST_Dump(ST_Intersection(a.g, b.g)), recursive := true)
+  FROM piste a JOIN piste b ON a.id < b.id AND ST_Intersects(a.g, b.g)
+)
+SELECT geom AS p FROM part WHERE ST_GeometryType(geom) = 'POINT'
+UNION ALL
+SELECT ST_StartPoint(geom) FROM part WHERE ST_GeometryType(geom) = 'LINESTRING'
+UNION ALL
+SELECT ST_EndPoint(geom) FROM part WHERE ST_GeometryType(geom) = 'LINESTRING';
+
+CREATE OR REPLACE TEMP TABLE place AS
+WITH p AS (
+  SELECT 1 AS priority, 'lift top' AS kind, id AS feature, name || ' (top station)' AS label, ST_EndPoint(g) AS p FROM lift_line
+  UNION ALL
+  SELECT 2, 'lift bottom', id, name || ' (bottom station)', ST_StartPoint(g) FROM lift_line
+  UNION ALL
+  SELECT 3, 'run bottom', id, 'End of ' || coalesce(name, 'run ' || ref), ST_EndPoint(g) FROM piste
+  UNION ALL
+  SELECT 4, 'run top', id, 'Top of ' || coalesce(name, 'run ' || ref), ST_StartPoint(g) FROM piste
+  UNION ALL
+  SELECT 5, 'crossing', NULL, NULL, p FROM crossing
+  UNION ALL
+  SELECT 6, 'track', id, track_label, unnest([ST_StartPoint(g), ST_EndPoint(g)]) FROM lift_line WHERE track_label IS NOT NULL
+)
+SELECT *, ST_ClusterDBSCAN(p, 30, 1) OVER () + 1 AS node FROM p;
+
+CREATE OR REPLACE TABLE node AS
+SELECT node                                                    AS id,
+       coalesce(arg_min(label, priority) FILTER (label IS NOT NULL), 'Junction') AS label,
+       round(ST_X(ST_Transform(c, 'EPSG:2056', 'EPSG:4326')), 6) AS lon,
+       round(ST_Y(ST_Transform(c, 'EPSG:2056', 'EPSG:4326')), 6) AS lat,
+       c                                                       AS p_lv95
+FROM (SELECT node, priority, label, ST_Centroid(ST_Collect(list(p) OVER (PARTITION BY node))) AS c FROM place)
+GROUP BY node, c;
+
+-- The places along each run, in the order one passes them: its own ends, and whatever
+-- else lies near its line.
+CREATE OR REPLACE TEMP TABLE along AS
+WITH own AS (
+  SELECT feature AS run_id, node, CASE kind WHEN 'run top' THEN 0.0 ELSE 1.0 END AS f
+  FROM place WHERE kind IN ('run top', 'run bottom')
+),
+candidate AS (
+  SELECT r.id AS run_id, n.id AS node,
+         ST_LineLocatePoint(r.g, n.p_lv95) AS f,
+         ST_Distance(r.g, n.p_lv95)        AS d,
+         n.id IN (SELECT node FROM place WHERE kind IN ('lift top', 'lift bottom')) AS is_station
+  FROM piste r JOIN node n ON ST_DWithin(r.g, n.p_lv95, 150)
+),
+near AS (
+  SELECT run_id, node, f
+  FROM (SELECT *, row_number() OVER (PARTITION BY node ORDER BY d) AS nearest FROM candidate)
+  WHERE d <= 30 OR (is_station AND (d <= 60 OR nearest = 1))
+),
+every AS (
+  SELECT * FROM own
+  UNION ALL
+  SELECT * FROM near ANTI JOIN own USING (run_id, node)
+)
+SELECT run_id, node, min(f) AS f FROM every GROUP BY run_id, node;
+
+-- Four runs in ten have no name in OpenStreetMap, and most of those no number either.
+-- They are mostly short links, so say where they lead: the lift or the named run at their
+-- lower end, failing that the one at their upper end.
+CREATE OR REPLACE TEMP TABLE station AS
+SELECT p.node, p.kind, l.id AS lift_id, l.name
+FROM place p JOIN lift_line l ON l.id = p.feature
+WHERE p.kind IN ('lift top', 'lift bottom') AND l.name IS NOT NULL;
+
+CREATE OR REPLACE TEMP TABLE run_described AS
+WITH lift_below AS (
+  SELECT a.run_id, s.lift_id, s.name, a.f
+  FROM along a JOIN station s ON s.node = a.node AND s.kind = 'lift bottom' WHERE a.f >= 0.85
+),
+lift_above AS (
+  SELECT a.run_id, s.lift_id, s.name, a.f
+  FROM along a JOIN station s ON s.node = a.node AND s.kind = 'lift top' WHERE a.f <= 0.15
+),
+meets AS (   -- the named runs that pass through an end of the run
+  SELECT a.run_id, a.f, r.name, ST_Length(r.g) AS len
+  FROM along a JOIN along o ON o.node = a.node AND o.run_id <> a.run_id JOIN piste r ON r.id = o.run_id
+  WHERE a.f IN (0, 1) AND r.name IS NOT NULL
+)
+SELECT u.id AS run_id,
+       coalesce(
+         (SELECT 'along the lift ' || min(b.name) FROM lift_below b JOIN lift_above t USING (run_id, lift_id) WHERE b.run_id = u.id),
+         (SELECT 'to the lift ' || arg_max(name, f) FROM lift_below WHERE run_id = u.id),
+         (SELECT 'to the run ' || arg_max(name, len) FROM meets WHERE run_id = u.id AND f = 1),
+         (SELECT 'from the lift ' || arg_min(name, f) FROM lift_above WHERE run_id = u.id),
+         (SELECT 'from the run ' || arg_max(name, len) FROM meets WHERE run_id = u.id AND f = 0)) AS described
+FROM piste u
+WHERE u.name IS NULL;
+
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS described VARCHAR;
+UPDATE runs SET described = NULL;
+UPDATE runs SET described = d.described FROM run_described d WHERE d.run_id = runs.id;
+
+CREATE OR REPLACE TEMP TABLE run_hop AS
+SELECT a.run_id, a.node AS src, a.next_node AS dst, a.f AS f0, a.next_f AS f1,
+       (a.next_f - a.f) * ST_Length(r.g) AS length_m
+FROM (SELECT *, lead(node) OVER w AS next_node, lead(f) OVER w AS next_f
+      FROM along WINDOW w AS (PARTITION BY run_id ORDER BY f, node)) a
+JOIN piste r ON r.id = a.run_id
+WHERE a.next_node IS NOT NULL;
+
+CREATE OR REPLACE TABLE hop AS
+WITH run_part AS (
+  SELECT h.src, h.dst, 'run' AS kind, r.id AS feature_id, r.name, r.ref, d.described, r.colour, NULL AS lift_type,
+         CASE r.colour WHEN 'green' THEN 1 WHEN 'blue' THEN 1 WHEN 'red' THEN 2 WHEN 'black' THEN 3 ELSE 4 END AS level,
+         h.length_m,
+         CASE WHEN h.f1 > h.f0 THEN ST_LineSubstring(r.g, h.f0, h.f1) END AS g,
+         r.oneway
+  FROM run_hop h JOIN piste r ON r.id = h.run_id LEFT JOIN run_described d ON d.run_id = r.id
+),
+lift_end AS (
+  SELECT feature,
+         any_value(node) FILTER (kind = 'lift bottom') AS bottom,
+         any_value(node) FILTER (kind = 'lift top')    AS top
+  FROM place WHERE kind IN ('lift bottom', 'lift top') GROUP BY feature
+),
+every AS (
+  -- a run, downhill
+  SELECT src, dst, kind, feature_id, name, ref, described, colour, lift_type, level, length_m, g FROM run_part WHERE length_m >= 15
+  UNION ALL
+  -- the few runs mapped as two-way
+  SELECT dst, src, kind, feature_id, name, ref, described, colour, lift_type, level, length_m, ST_Reverse(g) FROM run_part WHERE length_m >= 15 AND NOT oneway
+  UNION ALL
+  -- places less than 15 m apart along a run: a few steps, either way
+  SELECT src, dst, 'walk', NULL, NULL, NULL, NULL, NULL, NULL, 0, length_m, NULL FROM run_part WHERE length_m < 15
+  UNION ALL
+  SELECT dst, src, 'walk', NULL, NULL, NULL, NULL, NULL, NULL, 0, length_m, NULL FROM run_part WHERE length_m < 15
+  UNION ALL
+  -- a lift, up
+  SELECT e.bottom, e.top, 'lift', l.id, l.name, NULL, NULL, NULL, l.lift_type, 0, ST_Length(l.g), l.g
+  FROM lift_line l JOIN lift_end e ON e.feature = l.id
+  UNION ALL
+  -- cabins and trains also carry people down; a level piece of track is a lift either way
+  SELECT e.top, e.bottom, CASE WHEN l.level_track THEN 'lift' ELSE 'ride down' END, l.id, l.name, NULL, NULL, NULL, l.lift_type,
+         CASE WHEN l.level_track THEN 0 ELSE 5 END, ST_Length(l.g), ST_Reverse(l.g)
+  FROM lift_line l JOIN lift_end e ON e.feature = l.id WHERE l.rides_down
+)
+SELECT row_number() OVER (ORDER BY src, dst, kind, feature_id) AS id,
+       e.src, e.dst, e.kind, e.feature_id, e.name, e.ref, e.described, e.colour, e.lift_type, e.level,
+       round(e.length_m, 1) AS length_m,
+       ST_Transform(coalesce(e.g, ST_MakeLine(a.p_lv95, b.p_lv95)), 'EPSG:2056', 'EPSG:4326') AS geometry
+FROM every e JOIN node a ON a.id = e.src JOIN node b ON b.id = e.dst
+WHERE e.src <> e.dst;
+
+ALTER TABLE node DROP COLUMN p_lv95;
+
+------------------------------------------------------------------------------------------
+-- Measured snow: SLF's stations, and the nearest one for each ski area
+------------------------------------------------------------------------------------------
+-- A snapshot from the day scripts/fetch.sh ran. Source: WSL Institute for Snow and
+-- Avalanche Research SLF (CC BY 4.0), https://www.slf.ch
+CREATE OR REPLACE TABLE snow_station AS
+SELECT s.code, s.label AS name, s.lon, s.lat, s.elevation AS elevation_m,
+       d.snow_depth_cm, d.new_snow_cm, d.measured_on
+FROM read_json('data/raw/slf-stations/stations.json') s
+JOIN (SELECT station_code,
+             arg_max(HS, measure_date)::DOUBLE    AS snow_depth_cm,
+             arg_max(HN_1D, measure_date)::DOUBLE AS new_snow_cm,
+             max(measure_date)::DATE              AS measured_on
+      -- the columns are spelled out so that a day without measurements (an empty list) still builds
+      FROM read_json('data/raw/slf-daily-snow/daily-snow.json',
+                     columns = {station_code: 'VARCHAR', measure_date: 'TIMESTAMP', HS: 'DOUBLE', HN_1D: 'DOUBLE'})
+      GROUP BY station_code) d ON d.station_code = s.code
+WHERE d.snow_depth_cm IS NOT NULL;
+
+CREATE OR REPLACE TABLE ski_area_snow AS
+SELECT a.id AS ski_area_id,
+       arg_min(s.name, d)            AS snow_station,
+       arg_min(s.elevation_m, d)     AS snow_station_m,
+       round(min(d) / 1000, 1)       AS snow_station_km,
+       arg_min(s.snow_depth_cm, d)   AS snow_depth_cm,
+       arg_min(s.new_snow_cm, d)     AS new_snow_cm,
+       arg_min(s.measured_on, d)     AS snow_measured_on
+FROM (SELECT a.id, s.code, ST_Distance(lv95(ST_Point(a.lon, a.lat)), lv95(ST_Point(s.lon, s.lat))) AS d
+      FROM ski_areas a, snow_station s) x
+JOIN ski_areas a ON a.id = x.id
+JOIN snow_station s ON s.code = x.code
+WHERE x.d <= 15000
+GROUP BY a.id;
