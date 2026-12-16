@@ -61,6 +61,10 @@ WITH ch AS (
   SELECT *,
          home_place(places)        AS place,
          home_area(skiAreas)       AS area,
+         ST_Z(ST_StartPoint(geometry)) >= ST_Z(ST_EndPoint(geometry)) AS top_first,   -- the line as mapped runs downhill
+         -- Coordinates to five decimals, about a metre: a third fewer bytes for the page to
+         -- fetch, and nothing a skier would see. Everything derived later starts from this line.
+         ST_ReducePrecision(ST_Force2D(geometry), 0.00001) AS rounded,
          elevationProfile.heights  AS h,     -- one height every `res` metres along the run
          elevationProfile.resolution AS res,
          -- Compass bearing from the run's top to its bottom (NULL for an area)
@@ -122,7 +126,10 @@ SELECT
   round(bearing) AS aspect_deg,
   ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][floor(((bearing + 22.5) % 360) / 45)::INTEGER + 1] AS faces,
   ['north', 'east', 'south', 'west'][floor(((bearing + 45) % 360) / 90)::INTEGER + 1] AS facing,
-  geometry
+  top_first,
+  -- should rounding ever change what kind of shape it is, the shape stays as it was
+  CASE WHEN ST_GeometryType(rounded) = ST_GeometryType(geometry) AND NOT ST_IsEmpty(rounded)
+       THEN rounded ELSE ST_Force2D(geometry) END AS geometry
 FROM ch;
 
 -- One row per profile point: distance along the run and height. Made for line charts.

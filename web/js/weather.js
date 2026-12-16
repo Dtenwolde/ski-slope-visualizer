@@ -68,7 +68,15 @@ export async function loadOverview() {
     weather_code::INTEGER AS weather_code, freezing_level_m::DOUBLE AS freezing_level_m,
     round(snow_past_cm::DOUBLE, 1) AS snow_past_cm, round(snow_next_cm::DOUBLE, 1) AS snow_next_cm,
     observed_at::VARCHAR AS observed_at`);
-  // Where each run lies against the 0 °C line. A column of `runs`, so the filter can use it.
+  await markFrost();
+  return { areas: rows.length, at: rows[0]?.observed_at };
+}
+
+/**
+ * Where each run lies against the 0 °C line. A column of `runs`, so the filter can use it.
+ * Said again when more runs have been read; before there is a forecast it changes nothing.
+ */
+export async function markFrost() {
   await sql(`
     UPDATE runs SET frost = CASE
         WHEN runs.bottom_m >= w.freezing_level_m THEN 'above'
@@ -77,7 +85,6 @@ export async function loadOverview() {
     FROM area_weather w
     WHERE w.ski_area_id = runs.ski_area_id AND w.freezing_level_m IS NOT NULL
       AND runs.top_m IS NOT NULL AND runs.bottom_m IS NOT NULL`);
-  return { areas: rows.length, at: rows[0]?.observed_at };
 }
 
 /** One ski area in detail: the next five days at its top and at its base. */

@@ -1,11 +1,12 @@
 // Swiss ski runs: the page. Every number and every shape on it comes out of a SQL query
 // that DuckDB-WASM runs in this tab.
 import { $, h, fmt, metres, degrees, debounce, collection, bounds, runTitle, locator } from './util.js';
-import { startDuckDB, sql, check } from './db.js';
+import { startDuckDB, sql, check, withFile } from './db.js';
+import { ahead, file, arrived } from './files.js';
 import { createMap, addLayers, applyMode, paintSun, setData, setVisible, pin, ink, MODES, DANGER, TOUCH } from './map.js';
 import { sunPosition, swissClock, swissInstant, daylight, clock, sunShare, sunShareSql, sunClass, SUN_STEPS } from './sun.js';
 import { lineChart } from './chart.js';
-import { loadOverview, loadForecast, loadBulletin, createEmptyTables, sky } from './weather.js';
+import { loadOverview, loadForecast, loadBulletin, createEmptyTables, markFrost, sky } from './weather.js';
 import { buildGraph, nearestNode, findRoute, findReach, TIERS } from './route.js';
 import { initConsole } from './console.js';
 import { readState, writeState, hasCamera } from './url.js';
@@ -41,7 +42,6 @@ const cameraGiven = hasCamera();
 
 const map = createMap();
 const mapLoaded = new Promise((resolve) => map.on('load', resolve));
-const dataUrl = (name) => new URL(`data/${name}.parquet`, location.href).href;
 const firstLine = (error) => String(error.message ?? error).split('\n')[0];
 const CLICK = TOUCH ? 'Tap' : 'Click';
 
@@ -113,18 +113,92 @@ function sync() {
 }
 
 // ---------------------------------------------------------------- tables
+// The first picture needs the downhill runs, the lifts and the ski areas, and those are
+// read before it. Everything else is read behind it; what cannot go on without a table
+// that is not there yet waits for it with `await late.stretches.need()`.
+const FIRST_FILES = ['runs', 'lifts', 'ski_areas', 'snow_stations'];
+const LATER_FILES = ['runs_other', 'run_segments', 'run_profile', 'nodes', 'hops'];
+FIRST_FILES.forEach(ahead);                // on their way while the engine starts
+
+/** Runs a statement on one of the data files: `statement` is given what to put after FROM. */
+const read = async (name, statement) =>
+  withFile(`${name}.parquet`, await file(name), (path) => sql(statement(`read_parquet('${path}')`)));
+
 async function loadTables() {
-  await sql(`CREATE TABLE runs AS SELECT *, 'unknown' AS frost FROM read_parquet('${dataUrl('runs')}')`);
-  await sql(`CREATE TABLE lifts AS FROM read_parquet('${dataUrl('lifts')}')`);
-  await sql(`CREATE TABLE ski_areas AS FROM read_parquet('${dataUrl('ski_areas')}')`);
-  await sql(`CREATE TABLE run_segments AS FROM read_parquet('${dataUrl('run_segments')}')`);
-  await sql(`CREATE TABLE node AS FROM read_parquet('${dataUrl('nodes')}')`);
-  await sql(`CREATE TABLE hop AS FROM read_parquet('${dataUrl('hops')}')`);
-  await sql(`CREATE TABLE snow_station AS FROM read_parquet('${dataUrl('snow_stations')}')`);
-  // The profiles stay in the file: one run's rows are fetched when it is clicked.
-  await sql(`CREATE VIEW run_profile AS FROM read_parquet('${dataUrl('run_profile')}')`);
+  await read('runs', (from) => `CREATE TABLE runs AS SELECT *, 'unknown' AS frost FROM ${from}`);
+  await read('lifts', (from) => `CREATE TABLE lifts AS FROM ${from}`);
+  await read('ski_areas', (from) => `CREATE TABLE ski_areas AS FROM ${from}`);
+  await read('snow_stations', (from) => `CREATE TABLE snow_station AS FROM ${from}`);
   await createEmptyTables();
 }
+
+/**
+ * A table read behind the first picture. `start` begins reading it, once (again after a
+ * failure); `need` waits for it, and says what is being waited for if it is not there yet.
+ */
+function later(what, load) {
+  let reading = null, there = false;
+  const start = () => (reading ??= load().then(() => { there = true; }, (error) => { reading = null; throw error; }));
+  const need = async () => {
+    if (there) return;
+    status(`Reading ${what}…`);
+    try {
+      await start();
+    } finally {
+      status('');
+    }
+  };
+  return { start, need };
+}
+
+// The files carry no shape for a stretch of a run or for a hop along one, only where it
+// begins and ends in millionths of the run's or the lift's line (scripts/derive.sql), and
+// the shape is cut out of that line here. That takes two thirds off what is fetched.
+const cut = (line, from, to) => `ST_LineSubstring(${line}, ${from} / 1e6, ${to} / 1e6)`;
+const late = {
+  // cross-country trails, sledging runs and the rest, into the table the downhill runs are in
+  otherRuns: later('the trails and other runs', async () => {
+    await read('runs_other', (from) => `INSERT INTO runs BY NAME SELECT *, 'unknown' AS frost FROM ${from}`);
+    await markFrost();
+  }),
+  stretches: later('the runs stretch by stretch', async () => {
+    await late.otherRuns.start();          // stretches of every kind of run
+    await read('run_segments', (from) => `
+      CREATE TABLE run_segments AS
+      SELECT s.* EXCLUDE (f0, f1), ${cut('r.geometry', 's.f0', 's.f1')} AS geometry
+      FROM ${from} s JOIN runs r ON r.id = s.run_id`);
+  }),
+  // one row per height along a run, out of one list per run
+  profiles: later('the heights along the runs', () => read('run_profile', (from) => `
+    CREATE TABLE run_profile AS
+    SELECT run_id, seq, round((seq - 1) * step_m, 1) AS distance_m, heights[seq] AS elevation_m
+    FROM (SELECT run_id, step_m, heights, unnest(range(1, len(heights) + 1)) AS seq FROM ${from})`)),
+  // where lifts and runs meet, and the hops between those places; a few steps on foot go straight
+  places: later('where the lifts and runs meet', async () => {
+    await read('nodes', (from) => `CREATE TABLE node AS FROM ${from}`);
+    await read('hops', (from) => `
+      CREATE TABLE hop AS
+      SELECT h.* EXCLUDE (g0, g1, backwards),
+             coalesce(CASE WHEN h.backwards THEN ST_Reverse(${cut('f.geometry', 'h.g0', 'h.g1')})
+                           ELSE ${cut('f.geometry', 'h.g0', 'h.g1')} END,
+                      ST_MakeLine(ST_Point(a.lon, a.lat), ST_Point(b.lon, b.lat))) AS geometry
+      FROM ${from} h
+      JOIN node a ON a.id = h.src
+      JOIN node b ON b.id = h.dst
+      LEFT JOIN (SELECT id, true AS run, geometry FROM runs WHERE downhill
+                 UNION ALL SELECT id, false, geometry FROM lifts) f
+             ON f.id = h.feature_id AND f.run = (h.kind = 'run') AND h.g0 IS NOT NULL
+      ORDER BY h.id`);
+  }),
+  everything: later('the rest of the data', async () => {
+    for (const key of ['otherRuns', 'stretches', 'profiles', 'places']) await late[key].start();
+  }),
+};
+/**
+ * The chips that show downhill runs only can be answered from the start. Any other
+ * condition may be about any run, or about another table, and waits for all of them.
+ */
+const answerable = (where) => PRESETS.some(([, condition]) => condition === where && /^downhill\b/.test(condition));
 
 // ---------------------------------------------------------------- runs on the map
 const RUN_COLUMNS = `id, name, ref, described, colour, coalesce(facing, 'unknown') AS facing, faces, frost, ski_area, canton,
@@ -142,6 +216,8 @@ let segmentsDrawnFor = null;
 /** The runs cut into stretches of one steepness class: read only when a colouring that goes by stretch is on. */
 async function drawSegments() {
   if (segmentsDrawnFor === state.where) return;
+  await late.stretches.need();
+  status('Drawing the runs stretch by stretch…');
   const rows = await sql(`
     SELECT run_id, steepness, slope_pct, aspect_deg, to_m - from_m AS length_m, ST_AsGeoJSON(geometry) AS shape
     FROM run_segments
@@ -167,6 +243,7 @@ async function drawStats() {
   // By stretch: its steepness class, or the class of how the sun strikes it at the chosen time.
   const share = state.mode === 'sun' ? sunShareSql(sunAt()) : null;
   const key = share ? SUN_STEPS.map((step) => `(${share} >= ${step})::INTEGER`).join(' + ') : 'steepness';
+  if (mode.bySegment) await late.stretches.need();
   const rows = mode.bySegment
     ? await sql(`
         SELECT ${key} AS key, count(DISTINCT run_id) AS runs, sum(to_m - from_m) / 1000 AS km, NULL AS steepest
@@ -212,6 +289,7 @@ async function drawStats() {
 
 async function refresh() {
   try {
+    if (!answerable(state.where)) await late.everything.need();
     const { count, ms } = await drawRuns();
     if (MODES[state.mode].bySegment) await drawSegments();
     const statsMs = await drawStats();
@@ -238,6 +316,7 @@ function drawPresets() {
 async function applyWhere(condition) {
   const text = String(condition ?? '').trim() || 'true';
   try {
+    if (!answerable(text)) await late.everything.need();
     await check(`SELECT 1 FROM runs WHERE (${text}\n)`);   // one statement, and a valid condition
   } catch (error) {
     status(firstLine(error), true);
@@ -262,10 +341,7 @@ async function setMode(key) {
   drawModeNote();
   $('sun-controls').hidden = key !== 'sun';
   try {
-    if (MODES[key].bySegment) {
-      status('Reading the runs stretch by stretch…');
-      await drawSegments();
-    }
+    if (MODES[key].bySegment) await drawSegments();
     if (key === 'sun') state.sun ??= sunNow();
     applyMode(map, key, key === 'sun' ? drawSun() : null);
     const ms = await drawStats();
@@ -343,6 +419,12 @@ async function showRun(p) {
   map.setFilter('run-selected', ['==', ['get', 'id'], p.id]);
   sync();
 
+  try {
+    await late.profiles.need();
+  } catch (error) {
+    status(firstLine(error), true);       // the card stays, without the chart
+    return;
+  }
   const [profile, [line]] = await Promise.all([
     sql('SELECT distance_m AS x, elevation_m AS y FROM run_profile WHERE run_id = ? ORDER BY seq', [p.id]),
     sql('SELECT ST_AsGeoJSON(geometry) AS shape FROM runs WHERE id = ?', [p.id]),
@@ -377,9 +459,14 @@ function closeRun() {
 }
 
 async function showRunById(id, { fit = true } = {}) {
-  const [run] = await sql(`
+  const find = () => sql(`
     SELECT ${RUN_COLUMNS}, ST_XMin(geometry) AS w, ST_YMin(geometry) AS s, ST_XMax(geometry) AS e, ST_YMax(geometry) AS n
     FROM runs WHERE id = ?`, [id]);
+  let [run] = await find();
+  if (!run) {                              // not a downhill run: a trail, perhaps, which may still be on its way
+    await late.otherRuns.need().catch(() => {});
+    [run] = await find();
+  }
   if (!run) return false;
   if (fit) fitTo([[run.w, run.s], [run.e, run.n]], { padding: 120, maxZoom: 14.5, pitch: 50 });
   await showRun(run);
@@ -580,9 +667,14 @@ async function setPicking(on) {
   $('map').classList.toggle('picking', on);
   drawAddStop();
   if (on && !stationsLoaded) {
-    stationsLoaded = true;
-    setData(map, 'stations', collection(await sql(`
-      SELECT label, ST_AsGeoJSON(ST_Point(lon, lat)) AS shape FROM node WHERE label LIKE '%station)'`)));
+    try {
+      await late.places.need();
+      setData(map, 'stations', collection(await sql(`
+        SELECT label, ST_AsGeoJSON(ST_Point(lon, lat)) AS shape FROM node WHERE label LIKE '%station)'`)));
+      stationsLoaded = true;
+    } catch (error) {
+      status(firstLine(error), true);
+    }
   }
   setVisible(map, 'stations', on);
 }
@@ -605,7 +697,14 @@ function drawStops() {
 /** Puts stop `index` at the place nearest to a point. An index one past the last stop adds one. */
 async function placeStop(index, lon, lat, { fit = false, far = 'No lift or run within 400 m of that point.' } = {}) {
   showView('route');
-  const node = await nearestNode(lon, lat);
+  let node;
+  try {
+    await late.places.need();
+    node = await nearestNode(lon, lat);
+  } catch (error) {
+    $('route-result').textContent = firstLine(error);
+    return;
+  }
   if (!node) {
     $('route-result').textContent = far;
     drawStops();                           // a dragged pin goes back to where it was
@@ -806,6 +905,7 @@ async function updateRoute({ fit = false } = {}) {
 
 async function startGraph() {
   try {
+    await late.places.start();
     const graph = await buildGraph();
     state.graph = true;
     fact('graph', `lifts and runs as a graph of ${fmt(graph.stops)} stops and ${fmt(graph.edges)} edges, built in ${fmt(graph.ms / 1000, 1)} s (DuckPGQ)`);
@@ -835,6 +935,7 @@ WHERE r.downhill AND r.facing = 'north' AND r.bottom_m >= 2500
 ORDER BY w.snow_next_cm DESC, r.length_m DESC
 LIMIT 300` },
   { label: 'Graph: where blue runs take you from a lift', text: async () => {
+    await late.places.need();
     const [node] = await sql(`SELECT id, label FROM node WHERE label LIKE '%(bottom station)'
                               ORDER BY (label = 'Zermatt–Sunnegga funicular (bottom station)') DESC, id LIMIT 1`);
     return `-- DuckPGQ: every place that lifts and blue runs lead to from
@@ -875,6 +976,7 @@ const sqlConsole = initConsole({
   clear() { setData(map, 'query'); },
   resized() { map.resize(); },
   ran(query) { state.query = query; sync(); },
+  before: () => late.everything.need(),   // a query may be about any table
 });
 
 // ---------------------------------------------------------------- search
@@ -1118,7 +1220,7 @@ async function restoreRoute() {
 }
 
 // For the browser's console and for scripts/smoke.mjs: `await skiApp.sql('FROM runs LIMIT 5')`.
-const api = { map, sql, state, showView, showRun, showRunById, closeRun, selectArea, closeArea, setMode, setSun, applyWhere, addStop, placeStop, removeStop, updateRoute, clearRoute, startFromHere, gpx, search, sqlConsole };
+const api = { map, sql, state, arrived, showView, showRun, showRunById, closeRun, selectArea, closeArea, setMode, setSun, applyWhere, addStop, placeStop, removeStop, updateRoute, clearRoute, startFromHere, gpx, search, sqlConsole };
 
 try {
   wire();
@@ -1135,8 +1237,16 @@ try {
   await Promise.all([drawLifts(), drawAreas(), refresh()]);
   await restore();
   window.skiApp = { ...api, ready: true, settled: false };
-  // Neither is needed for the first picture, so they come after it.
-  await Promise.all([startGraph().then(restoreRoute), startWeather()]);
+  // None of this is needed for the first picture, so it comes after it. The files are all
+  // asked for at once, and the tables made of them one after the other: a link with a
+  // route in it gets the places first, any other the tables a click is likeliest to need.
+  LATER_FILES.forEach(ahead);
+  const linkUp = () => startGraph().then(restoreRoute);
+  const rest = () => late.everything.start().catch((error) => say('data', `Not everything could be read: ${firstLine(error)}`, true));
+  const routeFirst = Boolean(initial.stops ?? initial.from);
+  await Promise.all([routeFirst ? linkUp().then(rest) : rest().then(linkUp), startWeather()]);
+  const files = Object.values(arrived);
+  fact('files', `${fmt(files.reduce((sum, f) => sum + f.bytes, 0) / 1e6, 1)} MB of data in ${files.length} files, ${files.filter((f) => f.kept).length} of them held by this browser from an earlier visit`);
   window.skiApp.settled = true;
 } catch (error) {
   console.error(error);

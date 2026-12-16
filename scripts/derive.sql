@@ -12,6 +12,49 @@ LOAD spatial;
 SET geometry_always_xy = true;
 
 ------------------------------------------------------------------------------------------
+-- A share of a run's length, in metres and in degrees
+------------------------------------------------------------------------------------------
+-- The page is not sent the shape of a stretch of a run, or of a hop along one: it is sent
+-- where the piece begins and ends as shares of the run's length, and cuts it out of the
+-- run's own line (ST_LineSubstring). That line is in longitude and latitude, where a share
+-- of the length is not the same share as in metres: a degree of longitude is only 0.69 of
+-- a degree of latitude here. run_scale has, for every vertex of a run's line, how far along
+-- it lies in both, and share_in_degrees turns a share in metres into the share in degrees
+-- that is the same point, in millionths of the line: whole numbers pack far smaller than
+-- decimals, and a millionth of the longest run is under two centimetres.
+CREATE OR REPLACE TEMP TABLE run_scale AS
+WITH line AS (
+  SELECT id,
+         json_extract(ST_AsGeoJSON(geometry), '$.coordinates')::DOUBLE[][]       AS d,
+         json_extract(ST_AsGeoJSON(lv95(geometry)), '$.coordinates')::DOUBLE[][] AS m
+  FROM runs
+  WHERE geometry_type = 'LINESTRING'
+),
+piece AS (
+  SELECT id, i,
+         sqrt((m[i + 1][1] - m[i][1]) ** 2 + (m[i + 1][2] - m[i][2]) ** 2) AS in_m,
+         sqrt((d[i + 1][1] - d[i][1]) ** 2 + (d[i + 1][2] - d[i][2]) ** 2) AS in_d
+  FROM line, unnest(range(1, len(d))) AS t(i)
+),
+so_far AS (
+  SELECT id, i, sum(in_m) OVER w AS m, sum(in_d) OVER w AS d
+  FROM piece WINDOW w AS (PARTITION BY id ORDER BY i)
+)
+SELECT id, [0.0] || list(m ORDER BY i) AS metres, [0.0] || list(d ORDER BY i) AS degrees
+FROM so_far
+GROUP BY id;
+
+-- The vertex at or before `s` metres along; the share in degrees of the point `s` metres along.
+CREATE OR REPLACE MACRO vertex_before(metres, s) AS
+  greatest(1, least(len(metres) - 1, len(list_filter(metres, lambda x: x <= s))));
+CREATE OR REPLACE MACRO share_at(metres, degrees, s, k) AS
+  (degrees[k] + (degrees[k + 1] - degrees[k])
+     * CASE WHEN metres[k + 1] > metres[k] THEN (s - metres[k]) / (metres[k + 1] - metres[k]) ELSE 0 END)
+  / nullif(degrees[-1], 0);
+CREATE OR REPLACE MACRO share_in_degrees(metres, degrees, f) AS
+  round(1e6 * greatest(0, least(1, share_at(metres, degrees, f * metres[-1], vertex_before(metres, f * metres[-1])))))::INTEGER;
+
+------------------------------------------------------------------------------------------
 -- Steepness along the run
 ------------------------------------------------------------------------------------------
 -- The profile has one height every `res` metres (about 25). A single step is noisy, so
@@ -74,9 +117,13 @@ SELECT s.run_id,
        round(s.aspect_deg)                        AS aspect_deg,
        round((s.first_step - 1) * l.res)          AS from_m,
        round(s.last_step * l.res)                 AS to_m,
+       -- where it begins and ends along the run's line, in millionths, for the page to cut it out
+       share_in_degrees(c.metres, c.degrees, (s.first_step - 1) / (len(l.h) - 1)) AS f0,
+       share_in_degrees(c.metres, c.degrees, s.last_step / (len(l.h) - 1))        AS f1,
+       -- and the shape itself, which stays in this database
        ST_Transform(ST_LineSubstring(l.g, (s.first_step - 1) / (len(l.h) - 1), s.last_step / (len(l.h) - 1)),
                     'EPSG:2056', 'EPSG:4326')     AS geometry
-FROM stretch s JOIN line l USING (run_id);
+FROM stretch s JOIN line l USING (run_id) LEFT JOIN run_scale c ON c.id = s.run_id;
 
 ------------------------------------------------------------------------------------------
 -- Lifts and runs as a graph
@@ -100,9 +147,9 @@ FROM stretch s JOIN line l USING (run_id);
 
 CREATE OR REPLACE TEMP TABLE piste AS            -- top first
 SELECT id, name, ref, colour, ski_area_id, oneway,
+       top_first,                                -- false: the line as the page has it runs uphill
        CASE WHEN top_first THEN g ELSE ST_Reverse(g) END AS g
-FROM (SELECT *, lv95(geometry) AS g,
-             ST_Z(ST_StartPoint(geometry)) >= ST_Z(ST_EndPoint(geometry)) AS top_first
+FROM (SELECT *, lv95(geometry) AS g
       FROM runs
       WHERE downhill AND geometry_type = 'LINESTRING');
 
@@ -136,6 +183,7 @@ SELECT id, name, lift_type, ski_area_id,
        CASE WHEN name IS NULL AND lift_type = 'railway' THEN 'Railway' || coalesce(' at ' || locality, '') END AS track_label,
        lift_type IN ('cable_car', 'gondola', 'funicular', 'railway', 'mixed_lift') AS rides_down,
        coalesce(lift_type = 'railway' AND (ST_Length(g) < 150 OR rise < 10 OR rise < 0.025 * ST_Length(g)), false) AS level_track,
+       bottom_first,                             -- false: the line as the page has it runs downhill
        CASE WHEN bottom_first THEN g ELSE ST_Reverse(g) END AS g
 FROM (SELECT *, lv95(geometry) AS g,
              ST_Z(ST_StartPoint(geometry)) <= ST_Z(ST_EndPoint(geometry)) AS bottom_first,
@@ -169,16 +217,28 @@ WITH p AS (
   UNION ALL
   SELECT 6, 'track', id, track_label, unnest([ST_StartPoint(g), ST_EndPoint(g)]) FROM lift_line WHERE track_label IS NOT NULL
 )
-SELECT *, ST_ClusterDBSCAN(p, 30, 1) OVER () + 1 AS node FROM p;
+-- Points within 30 m of each other are one place. Which points end up together does not
+-- depend on the order the engine reads them in, but the number a group is given might, so
+-- the places are numbered by their westernmost point instead.
+SELECT * EXCLUDE (cluster, corner), dense_rank() OVER (ORDER BY corner) AS node
+FROM (SELECT *, min((ST_X(p), ST_Y(p))) OVER (PARTITION BY cluster) AS corner
+      FROM (SELECT *, ST_ClusterDBSCAN(p, 30, 1) OVER () AS cluster FROM p));
 
+-- Everything below is the same on every build from the same input, down to the last digit,
+-- so that a file of which nothing changed keeps its hash (see export.sql) and a browser
+-- does not fetch it again. Hence the fixed order in which the points of a place are
+-- averaged, and a second thing to sort by wherever two rows could tie.
 CREATE OR REPLACE TABLE node AS
 SELECT node                                                    AS id,
-       coalesce(arg_min(label, priority) FILTER (label IS NOT NULL), 'Junction') AS label,
+       coalesce(label, 'Junction')                             AS label,
        round(ST_X(ST_Transform(c, 'EPSG:2056', 'EPSG:4326')), 6) AS lon,
        round(ST_Y(ST_Transform(c, 'EPSG:2056', 'EPSG:4326')), 6) AS lat,
        c                                                       AS p_lv95
-FROM (SELECT node, priority, label, ST_Centroid(ST_Collect(list(p) OVER (PARTITION BY node))) AS c FROM place)
-GROUP BY node, c;
+FROM (SELECT node,
+             arg_min(label, (priority, label)) FILTER (label IS NOT NULL)    AS label,
+             ST_Centroid(ST_Collect(list(p ORDER BY ST_X(p), ST_Y(p))))      AS c
+      FROM place
+      GROUP BY node);
 
 -- The places along each run, in the order one passes them: its own ends, and whatever
 -- else lies near its line.
@@ -196,7 +256,7 @@ candidate AS (
 ),
 near AS (
   SELECT run_id, node, f
-  FROM (SELECT *, row_number() OVER (PARTITION BY node ORDER BY d) AS nearest FROM candidate)
+  FROM (SELECT *, row_number() OVER (PARTITION BY node ORDER BY d, run_id) AS nearest FROM candidate)
   WHERE d <= 30 OR (is_station AND (d <= 60 OR nearest = 1))
 ),
 every AS (
@@ -231,10 +291,11 @@ meets AS (   -- the named runs that pass through an end of the run
 SELECT u.id AS run_id,
        coalesce(
          (SELECT 'along the lift ' || min(b.name) FROM lift_below b JOIN lift_above t USING (run_id, lift_id) WHERE b.run_id = u.id),
-         (SELECT 'to the lift ' || arg_max(name, f) FROM lift_below WHERE run_id = u.id),
-         (SELECT 'to the run ' || arg_max(name, len) FROM meets WHERE run_id = u.id AND f = 1),
-         (SELECT 'from the lift ' || arg_min(name, f) FROM lift_above WHERE run_id = u.id),
-         (SELECT 'from the run ' || arg_max(name, len) FROM meets WHERE run_id = u.id AND f = 0)) AS described
+         -- two lifts at one station, two runs of one length: the first by name
+         (SELECT 'to the lift ' || arg_min(name, (-f, name)) FROM lift_below WHERE run_id = u.id),
+         (SELECT 'to the run ' || arg_min(name, (-len, name)) FROM meets WHERE run_id = u.id AND f = 1),
+         (SELECT 'from the lift ' || arg_min(name, (f, name)) FROM lift_above WHERE run_id = u.id),
+         (SELECT 'from the run ' || arg_min(name, (-len, name)) FROM meets WHERE run_id = u.id AND f = 0)) AS described
 FROM piste u
 WHERE u.name IS NULL;
 
@@ -257,8 +318,14 @@ WITH run_part AS (
          h.length_m,
          CASE WHEN r.colour IN ('green', 'blue', 'red', 'black') THEN 20 ELSE 12 END / 3.6 AS mps,
          CASE WHEN h.f1 > h.f0 THEN ST_LineSubstring(r.g, h.f0, h.f1) END AS g,
+         -- the same piece for the page: millionths along the run's line as mapped, and whether
+         -- the skier goes against that line
+         CASE WHEN h.f1 > h.f0 THEN share_in_degrees(c.metres, c.degrees, CASE WHEN r.top_first THEN h.f0 ELSE 1 - h.f1 END) END AS g0,
+         CASE WHEN h.f1 > h.f0 THEN share_in_degrees(c.metres, c.degrees, CASE WHEN r.top_first THEN h.f1 ELSE 1 - h.f0 END) END AS g1,
+         NOT r.top_first AS backwards,
          r.oneway
   FROM run_hop h JOIN piste r ON r.id = h.run_id LEFT JOIN run_described d ON d.run_id = r.id
+       LEFT JOIN run_scale c ON c.id = r.id
 ),
 lift_end AS (
   SELECT feature,
@@ -268,29 +335,33 @@ lift_end AS (
 ),
 every AS (
   -- a run, downhill
-  SELECT src, dst, kind, feature_id, name, ref, described, colour, lift_type, level, length_m, mps, g FROM run_part WHERE length_m >= 15
+  SELECT src, dst, kind, feature_id, name, ref, described, colour, lift_type, level, length_m, mps, g, g0, g1, backwards FROM run_part WHERE length_m >= 15
   UNION ALL
   -- the few runs mapped as two-way
-  SELECT dst, src, kind, feature_id, name, ref, described, colour, lift_type, level, length_m, mps, ST_Reverse(g) FROM run_part WHERE length_m >= 15 AND NOT oneway
+  SELECT dst, src, kind, feature_id, name, ref, described, colour, lift_type, level, length_m, mps, ST_Reverse(g), g0, g1, NOT backwards FROM run_part WHERE length_m >= 15 AND NOT oneway
   UNION ALL
   -- places less than 15 m apart along a run: a few steps, either way
-  SELECT src, dst, 'walk', NULL, NULL, NULL, NULL, NULL, NULL, 0, length_m, 4 / 3.6, NULL FROM run_part WHERE length_m < 15
+  SELECT src, dst, 'walk', NULL, NULL, NULL, NULL, NULL, NULL, 0, length_m, 4 / 3.6, NULL, NULL, NULL, NULL FROM run_part WHERE length_m < 15
   UNION ALL
-  SELECT dst, src, 'walk', NULL, NULL, NULL, NULL, NULL, NULL, 0, length_m, 4 / 3.6, NULL FROM run_part WHERE length_m < 15
+  SELECT dst, src, 'walk', NULL, NULL, NULL, NULL, NULL, NULL, 0, length_m, 4 / 3.6, NULL, NULL, NULL, NULL FROM run_part WHERE length_m < 15
   UNION ALL
-  -- a lift, up
-  SELECT e.bottom, e.top, 'lift', l.id, l.name, NULL, NULL, NULL, l.lift_type, 0, ST_Length(l.g), l.mps, l.g
+  -- a lift, up: the whole of its line
+  SELECT e.bottom, e.top, 'lift', l.id, l.name, NULL, NULL, NULL, l.lift_type, 0, ST_Length(l.g), l.mps, l.g, 0, 1000000, NOT l.bottom_first
   FROM lift_line l JOIN lift_end e ON e.feature = l.id
   UNION ALL
   -- cabins and trains also carry people down; a level piece of track is a lift either way
   SELECT e.top, e.bottom, CASE WHEN l.level_track THEN 'lift' ELSE 'ride down' END, l.id, l.name, NULL, NULL, NULL, l.lift_type,
-         CASE WHEN l.level_track THEN 0 ELSE 5 END, ST_Length(l.g), l.mps, ST_Reverse(l.g)
+         CASE WHEN l.level_track THEN 0 ELSE 5 END, ST_Length(l.g), l.mps, ST_Reverse(l.g), 0, 1000000, l.bottom_first
   FROM lift_line l JOIN lift_end e ON e.feature = l.id WHERE l.rides_down
 )
-SELECT row_number() OVER (ORDER BY src, dst, kind, feature_id) AS id,
+-- g0, g1, backwards: the hop's shape for the page, which cuts it out of the run's or the
+-- lift's line between those two millionths of its length and turns it round if `backwards`.
+-- Without them (a few steps on foot) it is the straight line between the two places.
+SELECT row_number() OVER (ORDER BY src, dst, kind, feature_id, length_m, g0) AS id,
        e.src, e.dst, e.kind, e.feature_id, e.name, e.ref, e.described, e.colour, e.lift_type, e.level,
        round(e.length_m, 1) AS length_m,
        round(e.length_m / e.mps)::INTEGER AS seconds,
+       e.g0, e.g1, e.backwards,
        ST_Transform(coalesce(e.g, ST_MakeLine(a.p_lv95, b.p_lv95)), 'EPSG:2056', 'EPSG:4326') AS geometry
 FROM every e JOIN node a ON a.id = e.src JOIN node b ON b.id = e.dst
 WHERE e.src <> e.dst;

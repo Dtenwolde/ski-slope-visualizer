@@ -2,7 +2,8 @@
 // the panel, the area table and an area's forecast, the colourings (the sun by the hour among
 // them), a run's profile, routes with their times and their GPX file, a route across the
 // border, the device's location, what the panel points at on the map, the search, the SQL
-// console and a shared address.
+// console and a shared address; then what is asked for before its table has been read, and
+// a second visit, which finds the data files in the browser's own store.
 // Prints what it saw and saves screenshots.
 //   node scripts/smoke.mjs [screenshot folder]
 // It asks Open-Meteo and SLF for today's weather, as the page does.
@@ -21,8 +22,11 @@ const problems = [];
 const failures = [];
 const expect = (condition, what) => { if (!condition) failures.push(what); };
 
-async function open(address) {
-  const page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
+const VIEWPORT = { width: 1500, height: 950 };
+/** A page of its own; with `context`, one that shares that context's storage. `settled: false` returns at the first picture. */
+async function open(address, { context = null, settled = true, prepare = async () => {} } = {}) {
+  const page = context ? await context.newPage() : await browser.newPage({ viewport: VIEWPORT });
+  await prepare(page);
   page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
   page.on('pageerror', (e) => problems.push(String(e)));
   // MapLibre cancels the tiles it no longer needs while the camera moves: not a failure.
@@ -34,7 +38,7 @@ async function open(address) {
   await page.waitForFunction(() => window.skiApp !== undefined, null, { timeout: 120_000 });
   const started = await page.evaluate(() => ({ ready: skiApp.ready, error: skiApp.error }));
   if (!started.ready) throw new Error(`the page did not start: ${started.error}`);
-  await page.waitForFunction(() => skiApp.settled, null, { timeout: 180_000 });
+  if (settled) await page.waitForFunction(() => skiApp.settled, null, { timeout: 180_000 });
   return page;
 }
 const text = (page, selector) => page.locator(selector).innerText();
@@ -65,6 +69,22 @@ try {
     tables: await skiApp.sql(`SELECT table_name, estimated_size AS rows FROM duckdb_tables() WHERE table_name IN
       ('runs', 'lifts', 'ski_areas', 'run_segments', 'node', 'hop', 'stop', 'unit', 'area_weather', 'avalanche', 'area_danger') ORDER BY 1`),
     graphs: await skiApp.sql("SELECT count(*) AS n FROM stop_component"),
+    files: Object.entries(skiApp.arrived).map(([name, f]) => `${name} ${(f.bytes / 1e6).toFixed(2)} MB${f.kept ? ', kept' : ''}`).sort(),
+    megabytes: Object.values(skiApp.arrived).reduce((sum, f) => sum + f.bytes, 0) / 1e6,
+    // The page cuts the shapes of hops and stretches out of the runs' and the lifts' lines.
+    // Each must come out as long as the build says it is, and a hop must leave from its own start.
+    hops: (await skiApp.sql(`
+      SELECT count(*) AS n, count(*) FILTER (h.geometry IS NULL) AS without_shape,
+             count(*) FILTER (kind <> 'walk' AND abs(ST_Length_Spheroid(h.geometry) - length_m) > greatest(2, 0.01 * length_m)) AS length_off,
+             count(*) FILTER (length_m >= 100 AND ST_Distance(ST_StartPoint(h.geometry), ST_Point(a.lon, a.lat))
+                                                 > ST_Distance(ST_EndPoint(h.geometry), ST_Point(a.lon, a.lat))) AS wrong_way
+      FROM hop h JOIN node a ON a.id = h.src`))[0],
+    stretches: (await skiApp.sql(`
+      SELECT count(*) AS n, count(*) FILTER (geometry IS NULL) AS without_shape,
+             count(*) FILTER (abs(ST_Length_Spheroid(geometry) - (to_m - from_m)) > greatest(5, 0.05 * (to_m - from_m))) AS length_off
+      FROM run_segments`))[0],
+    profile: (await skiApp.sql('SELECT count(*) AS heights, count(DISTINCT run_id) AS runs, min(seq) AS first, max(distance_m) AS longest_m FROM run_profile'))[0],
+    kinds: await skiApp.sql('SELECT downhill, count(*) AS runs FROM runs GROUP BY 1 ORDER BY 1'),
     statusShown: !document.getElementById('status').hidden,
     panelWords: document.getElementById('panel').innerText.split(/\s+/).length,
   }));
@@ -72,7 +92,14 @@ try {
   expect(start.version.startsWith('v2.'), 'DuckDB 2.x');
   expect(start.extensions.length === 2, 'spatial and duckpgq loaded');
   expect(!start.statusShown, 'no status line once everything is loaded');
-  expect(/DuckDB-WASM v2.*runs drawn.*graph of.*forecast for/.test(await content(page, '#engine')), 'the engine facts are in the console');
+  const engine = await content(page, '#engine');
+  expect([/DuckDB-WASM v2/, /runs drawn/, /graph of/, /forecast for/, /MB of data in 9 files/].every((fact) => fact.test(engine)), 'the engine facts are in the console');
+  expect(start.files.length === 9 && start.megabytes < 10, 'nine data files, under 10 MB together');
+  expect(start.hops.n > 15000 && start.hops.without_shape === 0 && start.hops.length_off === 0 && start.hops.wrong_way === 0,
+    'every hop is cut out of its run or lift: as long as it should be, and the right way round');
+  expect(start.stretches.n > 20000 && start.stretches.without_shape === 0 && start.stretches.length_off === 0, 'every stretch is cut out of its run, as long as it should be');
+  expect(start.profile.heights > 200000 && start.profile.first === 1 && start.profile.longest_m > 5000, 'the heights along the runs are one row each');
+  expect(start.kinds.length === 2 && start.kinds.every((kind) => kind.runs > 3000), 'downhill runs and the others are in one table');
   const areaRows = await rows(page, '#areas tbody tr');
   print('Ski areas table, first rows', areaRows.slice(0, 4));
   expect(areaRows.length > 90, 'area table filled');
@@ -204,7 +231,7 @@ try {
   // ---- route with three stops: village, glacier, village again, asking for blue runs only
   const route = await page.evaluate(async () => {
     const at = async (label) => (await skiApp.sql('SELECT lon, lat FROM node WHERE label = ?', [label]))[0];
-    const top = await at('Trockener Steg - Klein Matterhorn Glacier Ride (top station)');
+    const top = await at('Matterhorn Glacier Ride II (top station)');
     const village = await at('Matterhorn Express 1 (bottom station)');
     await skiApp.addStop(village.lon, village.lat);
     await skiApp.addStop(top.lon, top.lat);
@@ -430,6 +457,81 @@ try {
   print('Opened from an old address', oldLink);
   expect(oldLink.stops.length === 2 && oldLink.stops[0] === route.stops[0] && oldLink.stops[1] === route.stops[2], 'an address with from and to still opens');
   expect(oldLink.view === 'route' && oldLink.mode === 'difficulty', 'an old address lands on the route, with the default colouring');
+
+  // ---- asked for before it is there: the files behind the first picture held back for two seconds
+  const hurried = await open(url, { settled: false, prepare: (page) =>
+    page.route(/data\/(runs_other|run_segments|run_profile|nodes|hops)\.parquet/, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      await route.continue();
+    }) });
+  const early = await hurried.evaluate(async () => {
+    const drawn = async (source) => (await skiApp.map.getSource(source).getData()).features.length;
+    const late = "('run_segments', 'run_profile', 'node', 'hop')";
+    const atFirstPicture = {
+      lateTables: (await skiApp.sql(`SELECT count(*) AS n FROM duckdb_tables() WHERE table_name IN ${late}`))[0].n,
+      runsInTable: (await skiApp.sql('SELECT count(*) AS n FROM runs'))[0].n, runsDrawn: await drawn('runs'), liftsDrawn: await drawn('lifts'),
+      areas: document.querySelectorAll('#areas tbody tr').length,
+    };
+    const said = new Set();
+    const line = document.getElementById('status');
+    new MutationObserver(() => { if (line.textContent) said.add(line.textContent); }).observe(line, { childList: true, characterData: true, subtree: true });
+    // a colouring by stretch, a run's profile, the trails, a stop, a query: each has to wait for its table
+    await skiApp.setMode('steepness');
+    const stretches = await drawn('segments');
+    const [run] = await skiApp.sql("SELECT id FROM runs WHERE downhill AND ski_area ILIKE '%Zermatt%' ORDER BY length_m DESC LIMIT 1");
+    await skiApp.showRunById(run.id);
+    const chart = document.querySelectorAll('#chart svg').length, profileRows = document.querySelectorAll('#profile-table tbody tr').length;
+    const trailsShown = await skiApp.applyWhere("list_contains(uses, 'nordic')");
+    const trails = await drawn('runs');
+    await skiApp.applyWhere('downhill');
+    await skiApp.setMode('difficulty');
+    await skiApp.addStop(7.742827, 46.014693);              // the Matterhorn Express in Zermatt
+    const stop = skiApp.state.stops[0]?.label;
+    document.getElementById('sql').value = 'SELECT kind, count(*) AS hops FROM hop GROUP BY 1';
+    const query = await skiApp.sqlConsole.execute();
+    return { atFirstPicture, said: [...said], stretches, chart, profileRows, trailsShown, trails, stop, query,
+      lateTablesNow: (await skiApp.sql(`SELECT count(*) AS n FROM duckdb_tables() WHERE table_name IN ${late}`))[0].n };
+  });
+  await hurried.waitForFunction(() => skiApp.settled, null, { timeout: 180_000 });
+  await hurried.waitForFunction(() => /From here, on/.test(document.getElementById('route-result').textContent), null, { timeout: 30_000 });
+  print('Asked for before it was there', { ...early, afterwards: await content(hurried, '#route-result'), status: await content(hurried, '#status') });
+  expect(early.atFirstPicture.lateTables === 0 && early.atFirstPicture.runsInTable === early.atFirstPicture.runsDrawn && early.atFirstPicture.runsDrawn > 6000
+    && early.atFirstPicture.liftsDrawn > 2000 && early.atFirstPicture.areas > 90, 'the first picture is there with the downhill runs, the lifts and the areas, before any other table');
+  expect(early.said.some((line) => /^Reading /.test(line)), 'the page says what it is waiting for');
+  expect(early.stretches > 20000 && early.chart === 1 && early.profileRows > 50, 'a colouring by stretch and a profile wait for their tables');
+  expect(early.trailsShown && early.trails > 3000, 'the trails wait for the other runs');
+  expect(early.stop === 'Matterhorn Express 1 (bottom station)' && early.query?.rows === 4 && early.lateTablesNow === 4, 'a stop and a query wait for theirs');
+  expect((await content(hurried, '#status')) === '', 'no status line is left behind');
+  await hurried.close();
+
+  // ---- a second visit takes the files from the browser's own store; one that has changed since is fetched again
+  const visitor = await browser.newContext({ viewport: VIEWPORT });
+  const firstVisit = await open(url, { context: visitor });
+  const fetchedFirst = await firstVisit.evaluate(() => Object.values(skiApp.arrived).filter((f) => !f.kept).length);
+  await firstVisit.close();
+  const secondVisit = await open(url, { context: visitor });
+  const second = await secondVisit.evaluate(async () => ({
+    kept: Object.values(skiApp.arrived).filter((f) => f.kept).length, said: document.getElementById('engine').textContent.match(/[\d.]+ MB of data[^·.]*/)?.[0],
+    held: (await (await caches.open('ski-data')).keys()).length,
+    drawn: (await skiApp.map.getSource('runs').getData()).features.length,
+  }));
+  await secondVisit.close();
+  // the list now names another snow file: only that one is fetched, and the old one is let go
+  const thirdVisit = await open(url, { context: visitor, prepare: (page) => page.route(/data\/manifest\.json/, async (route) => {
+    const list = await (await route.fetch()).json();
+    list.find((entry) => entry.file === 'snow_stations.parquet').hash = 'f'.repeat(64);
+    await route.fulfill({ json: list });
+  }) });
+  const third = await thirdVisit.evaluate(async () => ({
+    fetched: Object.entries(skiApp.arrived).filter(([, f]) => !f.kept).map(([name]) => name),
+    held: (await (await caches.open('ski-data')).keys()).length,
+    stations: (await skiApp.sql('SELECT count(*) AS n FROM snow_station'))[0].n,
+  }));
+  await thirdVisit.close();
+  await visitor.close();
+  print('A second visit, and one after a file changed', { fetchedOnTheFirst: fetchedFirst, second, third });
+  expect(fetchedFirst === 9 && second.kept === 9 && second.held === 9 && second.drawn > 6000, 'a second visit takes all nine files from the browser');
+  expect(third.fetched.join() === 'snow_stations' && third.held === 8, 'a changed file is fetched again, alone, and the old one is dropped');
 
   if (problems.length) print('Problems in the browser', [...new Set(problems)].join('\n'));
   if (failures.length) print('FAILED', failures);

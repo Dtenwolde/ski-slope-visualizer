@@ -42,6 +42,16 @@ export async function check(text) {
   await (await conn.prepare(text)).close();
 }
 
+/** Runs `use(path)` while DuckDB can read `bytes` as a file of that name, and forgets the file afterwards. */
+export async function withFile(name, bytes, use) {
+  await db.registerFileBuffer(name, bytes);
+  try {
+    return await use(name);
+  } finally {
+    await db.dropFile(name);
+  }
+}
+
 /** Makes a table out of JavaScript objects. `select` shapes and casts the columns. */
 export async function tableFromRows(name, objects, select = '*') {
   const file = `${name}.json`;

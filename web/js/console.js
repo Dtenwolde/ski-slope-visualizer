@@ -91,8 +91,9 @@ function features({ rows, columns }) {
  * examples: [{ label, text }]  where text is a string or an async function returning one
  * draw:     (features, fit) => void     clear: () => void
  * resized:  () => void                  ran: (query) => void
+ * before:   async () => void, awaited before a query runs
  */
-export function initConsole({ examples, draw, clear, resized, ran }) {
+export function initConsole({ examples, draw, clear, resized, ran, before = async () => {} }) {
   const box = $('console'), input = $('sql'), status = $('console-status');
   const say = (text, isError = false) => { status.textContent = text; status.classList.toggle('error', isError); status.title = text; };
 
@@ -116,8 +117,9 @@ export function initConsole({ examples, draw, clear, resized, ran }) {
     const text = input.value;
     if (!text.trim()) return null;
     say('Running…');
-    const started = performance.now();
     try {
+      await before();                       // every table is there before a query runs; its time is not the query's
+      const started = performance.now();
       const result = await run(text);
       const ms = performance.now() - started;
       grid(result);
