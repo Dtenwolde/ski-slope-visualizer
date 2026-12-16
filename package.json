@@ -1,6 +1,7 @@
 {
   "name": "ski-slope-visualizer",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "data": "sh scripts/fetch.sh && npm run build",
@@ -8,7 +9,9 @@
     "share": "duckdb data/ski.duckdb -f scripts/share.sql",
     "serve": "node scripts/serve.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "phone": "node scripts/phone.mjs"
+    "phone": "node scripts/phone.mjs",
+    "offline": "node scripts/offline.mjs",
+    "artwork": "node scripts/artwork.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.66.0"

@@ -4,8 +4,25 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Swiss ski runs</title>
+<meta name="description" content="Every ski run, lift and ski area in Switzerland on a 3D map: difficulty, steepness, sun, snow, avalanche danger, and routes from lift to lift.">
 <link rel="icon" type="image/svg+xml" href="logo.svg">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.css">
+<!-- On a phone's home screen the page opens like an app, and without a connection (sw.js). -->
+<link rel="manifest" href="app.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#ffffff">
+<!-- What a link to the page looks like where it is shared. -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Swiss ski runs">
+<meta property="og:title" content="Swiss ski runs">
+<meta property="og:description" content="Every ski run, lift and ski area in Switzerland on a 3D map: difficulty, steepness, sun, snow, avalanche danger, and routes from lift to lift.">
+<meta property="og:url" content="https://dtenwolde.github.io/ski-slope-visualizer/">
+<meta property="og:image" content="https://dtenwolde.github.io/ski-slope-visualizer/preview.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Ski runs around Zermatt drawn on a map of the mountains, coloured by difficulty.">
+<meta name="twitter:card" content="summary_large_image">
+<!-- crossorigin: so that the service worker can read, and keep, what the CDN answers -->
+<link rel="stylesheet" crossorigin href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -69,6 +86,7 @@
       <div id="run" hidden>
         <h2><span id="run-name"></span><button id="run-close" type="button" title="Close this run" aria-label="Close this run">×</button></h2>
         <dl id="run-facts"></dl>
+        <p id="run-danger" class="danger" hidden></p>
         <div id="chart" class="chart"></div>
         <details>
           <summary>Elevation profile as a table</summary>
@@ -107,7 +125,9 @@
         <select id="tier"></select>
       </label>
       <div id="route-result" role="status"></div>
+      <p id="route-danger" class="danger" role="status" hidden></p>
       <div id="route-bar" class="split" role="img" hidden></div>
+      <div id="route-chart" class="chart" hidden></div>
       <div id="route-steps"></div>
       <p id="route-note" class="note" hidden>Times are rough: a lift at its ride time, skiing at a steady 20 km/h, no queues or breaks.</p>
       <div id="route-actions">
@@ -162,7 +182,7 @@
   </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.js"></script>
+<script crossorigin src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.js"></script>
 <script type="module" src="js/main.js"></script>
 </body>
 </html>

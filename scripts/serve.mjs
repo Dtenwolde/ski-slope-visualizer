@@ -15,6 +15,9 @@ const TYPES = {
   '.json': 'application/json',
   '.sql': 'text/plain; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.webmanifest': 'application/manifest+json',
   '.parquet': 'application/vnd.apache.parquet',
 };
 

@@ -94,6 +94,9 @@ th[aria-sort=descending]::after { content: " ▼"; font-size: 9px; }
 
 .key { display: inline-block; width: 18px; height: 0; border-top: 3px solid; vertical-align: middle; margin-right: 6px; }
 .key.dashed { border-top-style: dashed; }
+/* What the avalanche bulletin says for an itinerary. The level is in the words; the square is its colour on every bulletin. */
+.danger { margin: 8px 0; font-size: 13px; color: var(--text-secondary); }
+.danger b { color: var(--text-primary); font-weight: 600; }
 .swatch { display: inline-block; width: 11px; height: 11px; border: 1px solid rgb(0 0 0 / .45); border-radius: 2px; vertical-align: -1px; margin-right: 5px; }
 .legend { list-style: none; margin: 4px 0 0; padding: 0; font-size: 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 1px 10px; }
 

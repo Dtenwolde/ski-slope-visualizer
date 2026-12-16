@@ -2,8 +2,9 @@
 // the panel, the area table and an area's forecast, the colourings (the sun by the hour among
 // them), a run's profile, routes with their times and their GPX file, a route across the
 // border, the device's location, what the panel points at on the map, the search, the SQL
-// console and a shared address; then what is asked for before its table has been read, and
-// a second visit, which finds the data files in the browser's own store.
+// console and a shared address; then an itinerary under a high avalanche danger, what is
+// asked for before its table has been read, and a second visit, which finds the data files
+// in the browser's own store. (Opening without a connection: scripts/offline.mjs.)
 // Prints what it saw and saves screenshots.
 //   node scripts/smoke.mjs [screenshot folder]
 // It asks Open-Meteo and SLF for today's weather, as the page does.
@@ -24,9 +25,10 @@ const expect = (condition, what) => { if (!condition) failures.push(what); };
 
 const VIEWPORT = { width: 1500, height: 950 };
 /** A page of its own; with `context`, one that shares that context's storage. `settled: false` returns at the first picture. */
-async function open(address, { context = null, settled = true, prepare = async () => {} } = {}) {
-  const page = context ? await context.newPage() : await browser.newPage({ viewport: VIEWPORT });
-  await prepare(page);
+async function open(address, { context = null, settled = true, prepare = null } = {}) {
+  // A page whose requests are held back or rewritten here gets no service worker: its requests would pass these by.
+  const page = context ? await context.newPage() : await browser.newPage({ viewport: VIEWPORT, serviceWorkers: prepare ? 'block' : 'allow' });
+  await prepare?.(page);
   page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
   page.on('pageerror', (e) => problems.push(String(e)));
   // MapLibre cancels the tiles it no longer needs while the camera moves: not a failure.
@@ -263,16 +265,34 @@ try {
   const took = /(\d+ min|\d+ h \d\d)$/;
   expect(/, about (\d+ min|\d+ h \d\d): /.test(await text(page, '#route-result')) && partLines.every((line) => line.includes(', about '))
     && steps.every((step) => took.test(step)) && await page.locator('#route-note').isVisible(), 'the route, its parts and its steps say how long they take');
-  // the GPX file: a waypoint per stop, a track per part
+  // heights: metres down on skis, metres up on each lift, and the profile of the whole route
+  const high = await page.evaluate(() => ({
+    result: document.getElementById('route-result').textContent,
+    lifts: [...document.querySelectorAll('#route-steps li')].map((li) => li.textContent).filter((step) => step.startsWith('↑')),
+    chart: document.querySelector('#route-chart svg')?.getAttribute('aria-label') ?? null,
+  }));
+  await page.hover('#route-chart svg', { position: { x: 200, y: 70 } });
+  await page.waitForTimeout(300);
+  const onChart = { tip: await text(page, '#route-chart .tip'), pointedAt: await pointed(page) };
+  print('Heights on the route', { ...high, ...onChart });
+  const skied = Number(high.result.match(/and ([\d,]+) m down on skis/)?.[1].replace(',', ''));
+  expect(skied > 1800 && skied < 2600, 'the route says how many metres it goes down on skis');
+  expect(high.lifts.length === 3 && high.lifts.every((step) => /, [\d,]+ m up, /.test(step)), 'each lift says how far it climbs');
+  expect(/from 1,6\d\d m to 1,6\d\d m over .* between 1,6\d\d m and 3,8\d\d m/.test(high.chart ?? ''), 'the profile runs from the village to the glacier and back');
+  expect(/ m$/.test(onChart.tip.split('\n')[0]) && /along the route: /.test(onChart.tip) && onChart.pointedAt.join() === 'dot', 'a point on the profile reads its height and shows on the map');
+  // the GPX file: a waypoint per stop, a track per part, a height on every point
   const gpx = await page.evaluate(() => {
     const file = skiApp.gpx(), doc = new DOMParser().parseFromString(file, 'application/xml');
     const count = (tag) => doc.getElementsByTagName(tag).length;
+    const heights = [...doc.getElementsByTagName('ele')].map((e) => Number(e.textContent));
     return { wellFormed: !count('parsererror'), waypoints: count('wpt'), tracks: count('trk'), points: count('trkpt'), bytes: file.length,
+      heights: heights.length, lowest: Math.min(...heights), highest: Math.max(...heights),
       names: [...doc.getElementsByTagName('name')].map((n) => n.textContent) };
   });
   const [download] = await Promise.all([page.waitForEvent('download'), page.click('#route-gpx')]);
   print('GPX', { ...gpx, downloaded: download.suggestedFilename() });
   expect(gpx.wellFormed && gpx.waypoints === 3 && gpx.tracks === 2 && gpx.points > 200, 'the route as GPX: a waypoint per stop, a track per part');
+  expect(gpx.heights === gpx.points + gpx.waypoints && gpx.lowest > 1500 && gpx.highest > 3700 && gpx.highest < 3900, 'every point of the GPX file has its height');
   expect(download.suggestedFilename() === 'ski-route.gpx', 'the button downloads the GPX file');
   await page.hover('#search');
   const address = await page.evaluate(() => location.href);
@@ -458,6 +478,55 @@ try {
   expect(oldLink.stops.length === 2 && oldLink.stops[0] === route.stops[0] && oldLink.stops[1] === route.stops[2], 'an address with from and to still opens');
   expect(oldLink.view === 'route' && oldLink.mode === 'difficulty', 'an old address lands on the route, with the default colouring');
 
+  // ---- an itinerary against the avalanche bulletin. Today's levels are what they are, so one
+  // region is given level 4 above 1,500 m; then above 4,500 m, which no run reaches.
+  const snowy = await open(url);
+  const flagged = await snowy.evaluate(async () => {
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 700));
+    // the longest piece of an itinerary in a region the bulletin covers, and the places it joins
+    const [piece] = await skiApp.sql(`
+      SELECT r.id, r.name, a.lon AS lon0, a.lat AS lat0, b.lon AS lon1, b.lat AS lat1
+      FROM hop h JOIN runs r ON r.id = h.feature_id JOIN node a ON a.id = h.src JOIN node b ON b.id = h.dst
+      WHERE h.kind = 'run' AND r.colour = 'yellow' AND r.top_m BETWEEN 2000 AND 4000
+        AND EXISTS (FROM avalanche v WHERE v.level > 0 AND ST_Intersects(v.geometry, r.geometry))
+      ORDER BY h.length_m DESC LIMIT 1`);
+    const set = (above) => skiApp.sql(`
+      UPDATE avalanche SET level = 4, danger = 'high', core = 'High danger above ${above}m.', core_above_m = ${above}, core_below_m = NULL
+      WHERE ST_Intersects(geometry, (SELECT geometry FROM runs WHERE id = '${piece.id}'))`);
+    const card = async () => { await skiApp.showRunById(piece.id, { fit: false }); await settle(); return document.getElementById('run-danger').textContent; };
+    await set(1500); await skiApp.markDanger();
+    const [{ level }] = await skiApp.sql(`SELECT avalanche_level AS level FROM runs WHERE id = '${piece.id}'`);
+    const reached = await card();
+    // a piste beside it gets no such card
+    const [piste] = await skiApp.sql("SELECT id FROM runs WHERE downhill AND colour = 'red' AND avalanche_level = 4 LIMIT 1");
+    await skiApp.showRunById(piste.id, { fit: false }); await settle();
+    const onPiste = document.getElementById('run-danger').hidden;
+    // a route along the itinerary
+    skiApp.closeRun();
+    document.getElementById('tier').value = '3';
+    document.getElementById('tier').dispatchEvent(new Event('change'));
+    await skiApp.addStop(piece.lon0, piece.lat0);
+    await skiApp.addStop(piece.lon1, piece.lat1, { fit: true });
+    const route = { note: document.getElementById('route-danger').textContent, hidden: document.getElementById('route-danger').hidden,
+      steps: [...document.querySelectorAll('#route-steps li')].map((li) => li.textContent.replace(/\s+/g, ' ').trim()) };
+    await set(4500); await skiApp.markDanger();
+    const [{ level: below }] = await skiApp.sql(`SELECT avalanche_level AS level FROM runs WHERE id = '${piece.id}'`);
+    const notReached = await card();
+    await skiApp.updateRoute();
+    return { itinerary: piece.name, level, reached, onPiste, route, below, notReached, routeNoteAfterwards: document.getElementById('route-danger').hidden };
+  });
+  await snowy.click('#tab-route');
+  await shot(snowy, '13-itinerary-under-high-danger');
+  await snowy.close();
+  print('An itinerary where the avalanche danger is high', flagged);
+  expect(flagged.level === 4 && /^Avalanche danger level 4 of 5, high, in .+\. High danger above 1500m\. An itinerary is neither groomed nor patrolled: check that it is open before you set off\. SLF bulletin$/.test(flagged.reached),
+    'an itinerary under level 3 or more says so on its card, with a warning');
+  expect(flagged.onPiste, 'a piste carries no avalanche note');
+  expect(!flagged.route.hidden && /^Avalanche danger level 4 of 5, high, on an itinerary of this route today\./.test(flagged.route.note)
+    && flagged.route.steps.some((step) => /avalanche danger level 4$/.test(step)), 'a route over that itinerary is warned of it, and so is its step');
+  expect(flagged.below === null && /This run does not reach those heights\. SLF bulletin$/.test(flagged.notReached) && !/check that it is open/.test(flagged.notReached)
+    && flagged.routeNoteAfterwards, 'a level given for heights the run does not reach brings no warning');
+
   // ---- asked for before it is there: the files behind the first picture held back for two seconds
   const hurried = await open(url, { settled: false, prepare: (page) =>
     page.route(/data\/(runs_other|run_segments|run_profile|nodes|hops)\.parquet/, async (route) => {
@@ -505,7 +574,7 @@ try {
   await hurried.close();
 
   // ---- a second visit takes the files from the browser's own store; one that has changed since is fetched again
-  const visitor = await browser.newContext({ viewport: VIEWPORT });
+  const visitor = await browser.newContext({ viewport: VIEWPORT, serviceWorkers: 'block' });
   const firstVisit = await open(url, { context: visitor });
   const fetchedFirst = await firstVisit.evaluate(() => Object.values(skiApp.arrived).filter((f) => !f.kept).length);
   await firstVisit.close();

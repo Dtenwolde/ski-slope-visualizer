@@ -148,10 +148,17 @@ FROM stretch s JOIN line l USING (run_id) LEFT JOIN run_scale c ON c.id = s.run_
 CREATE OR REPLACE TEMP TABLE piste AS            -- top first
 SELECT id, name, ref, colour, ski_area_id, oneway,
        top_first,                                -- false: the line as the page has it runs uphill
+       heights,                                  -- along the line as mapped, evenly spread
        CASE WHEN top_first THEN g ELSE ST_Reverse(g) END AS g
-FROM (SELECT *, lv95(geometry) AS g
-      FROM runs
-      WHERE downhill AND geometry_type = 'LINESTRING');
+FROM (SELECT r.*, lv95(r.geometry) AS g, w.elevationProfile.heights AS heights
+      FROM runs r LEFT JOIN runs_world w ON w.id = r.id
+      WHERE r.downhill AND r.geometry_type = 'LINESTRING');
+
+-- The height at a share of the way along such a list: between the two heights it falls between.
+CREATE OR REPLACE MACRO height_between(h, p) AS
+  h[1 + floor(p)::INTEGER] + (p - floor(p)) * (h[least(len(h), 2 + floor(p)::INTEGER)] - h[1 + floor(p)::INTEGER]);
+CREATE OR REPLACE MACRO height_at(h, share) AS
+  round(height_between(h, greatest(0, least(1, share)) * (len(h) - 1)))::INTEGER;
 
 -- A railway comes as many short pieces of track (the Wengernalp line alone as about 120),
 -- and the heights along it are read off a terrain model, which is wrong by metres at
@@ -184,8 +191,11 @@ SELECT id, name, lift_type, ski_area_id,
        lift_type IN ('cable_car', 'gondola', 'funicular', 'railway', 'mixed_lift') AS rides_down,
        coalesce(lift_type = 'railway' AND (ST_Length(g) < 150 OR rise < 10 OR rise < 0.025 * ST_Length(g)), false) AS level_track,
        bottom_first,                             -- false: the line as the page has it runs downhill
+       round(CASE WHEN bottom_first THEN z_start ELSE z_end END)::INTEGER AS bottom_z,
+       round(CASE WHEN bottom_first THEN z_end ELSE z_start END)::INTEGER AS top_z,
        CASE WHEN bottom_first THEN g ELSE ST_Reverse(g) END AS g
 FROM (SELECT *, lv95(geometry) AS g,
+             ST_Z(ST_StartPoint(geometry)) AS z_start, ST_Z(ST_EndPoint(geometry)) AS z_end,
              ST_Z(ST_StartPoint(geometry)) <= ST_Z(ST_EndPoint(geometry)) AS bottom_first,
              abs(ST_Z(ST_StartPoint(geometry)) - ST_Z(ST_EndPoint(geometry))) AS rise
       FROM lifts
@@ -323,6 +333,12 @@ WITH run_part AS (
          CASE WHEN h.f1 > h.f0 THEN share_in_degrees(c.metres, c.degrees, CASE WHEN r.top_first THEN h.f0 ELSE 1 - h.f1 END) END AS g0,
          CASE WHEN h.f1 > h.f0 THEN share_in_degrees(c.metres, c.degrees, CASE WHEN r.top_first THEN h.f1 ELSE 1 - h.f0 END) END AS g1,
          NOT r.top_first AS backwards,
+         -- for the heights along a route: where the piece lies in the run's list of heights,
+         -- in millionths of the line as mapped, and how high it starts and ends
+         round(1e6 * CASE WHEN r.top_first THEN h.f0 ELSE 1 - h.f1 END)::INTEGER AS m0,
+         round(1e6 * CASE WHEN r.top_first THEN h.f1 ELSE 1 - h.f0 END)::INTEGER AS m1,
+         height_at(r.heights, CASE WHEN r.top_first THEN h.f0 ELSE 1 - h.f0 END) AS z0,
+         height_at(r.heights, CASE WHEN r.top_first THEN h.f1 ELSE 1 - h.f1 END) AS z1,
          r.oneway
   FROM run_hop h JOIN piste r ON r.id = h.run_id LEFT JOIN run_described d ON d.run_id = r.id
        LEFT JOIN run_scale c ON c.id = r.id
@@ -335,33 +351,37 @@ lift_end AS (
 ),
 every AS (
   -- a run, downhill
-  SELECT src, dst, kind, feature_id, name, ref, described, colour, lift_type, level, length_m, mps, g, g0, g1, backwards FROM run_part WHERE length_m >= 15
+  SELECT src, dst, kind, feature_id, name, ref, described, colour, lift_type, level, length_m, mps, g, g0, g1, backwards, m0, m1, z0, z1 FROM run_part WHERE length_m >= 15
   UNION ALL
   -- the few runs mapped as two-way
-  SELECT dst, src, kind, feature_id, name, ref, described, colour, lift_type, level, length_m, mps, ST_Reverse(g), g0, g1, NOT backwards FROM run_part WHERE length_m >= 15 AND NOT oneway
+  SELECT dst, src, kind, feature_id, name, ref, described, colour, lift_type, level, length_m, mps, ST_Reverse(g), g0, g1, NOT backwards, m0, m1, z1, z0 FROM run_part WHERE length_m >= 15 AND NOT oneway
   UNION ALL
   -- places less than 15 m apart along a run: a few steps, either way
-  SELECT src, dst, 'walk', NULL, NULL, NULL, NULL, NULL, NULL, 0, length_m, 4 / 3.6, NULL, NULL, NULL, NULL FROM run_part WHERE length_m < 15
+  SELECT src, dst, 'walk', NULL, NULL, NULL, NULL, NULL, NULL, 0, length_m, 4 / 3.6, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL FROM run_part WHERE length_m < 15
   UNION ALL
-  SELECT dst, src, 'walk', NULL, NULL, NULL, NULL, NULL, NULL, 0, length_m, 4 / 3.6, NULL, NULL, NULL, NULL FROM run_part WHERE length_m < 15
+  SELECT dst, src, 'walk', NULL, NULL, NULL, NULL, NULL, NULL, 0, length_m, 4 / 3.6, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL FROM run_part WHERE length_m < 15
   UNION ALL
   -- a lift, up: the whole of its line
-  SELECT e.bottom, e.top, 'lift', l.id, l.name, NULL, NULL, NULL, l.lift_type, 0, ST_Length(l.g), l.mps, l.g, 0, 1000000, NOT l.bottom_first
+  SELECT e.bottom, e.top, 'lift', l.id, l.name, NULL, NULL, NULL, l.lift_type, 0, ST_Length(l.g), l.mps, l.g, 0, 1000000, NOT l.bottom_first,
+         NULL, NULL, l.bottom_z, l.top_z
   FROM lift_line l JOIN lift_end e ON e.feature = l.id
   UNION ALL
   -- cabins and trains also carry people down; a level piece of track is a lift either way
   SELECT e.top, e.bottom, CASE WHEN l.level_track THEN 'lift' ELSE 'ride down' END, l.id, l.name, NULL, NULL, NULL, l.lift_type,
-         CASE WHEN l.level_track THEN 0 ELSE 5 END, ST_Length(l.g), l.mps, ST_Reverse(l.g), 0, 1000000, l.bottom_first
+         CASE WHEN l.level_track THEN 0 ELSE 5 END, ST_Length(l.g), l.mps, ST_Reverse(l.g), 0, 1000000, l.bottom_first,
+         NULL, NULL, l.top_z, l.bottom_z
   FROM lift_line l JOIN lift_end e ON e.feature = l.id WHERE l.rides_down
 )
 -- g0, g1, backwards: the hop's shape for the page, which cuts it out of the run's or the
 -- lift's line between those two millionths of its length and turns it round if `backwards`.
 -- Without them (a few steps on foot) it is the straight line between the two places.
+-- z0, z1: how high the hop starts and ends, in metres. m0, m1: for a run, the part of its
+-- heights (run_profile) the hop covers, from which the page draws the profile of a route.
 SELECT row_number() OVER (ORDER BY src, dst, kind, feature_id, length_m, g0) AS id,
        e.src, e.dst, e.kind, e.feature_id, e.name, e.ref, e.described, e.colour, e.lift_type, e.level,
        round(e.length_m, 1) AS length_m,
        round(e.length_m / e.mps)::INTEGER AS seconds,
-       e.g0, e.g1, e.backwards,
+       e.g0, e.g1, e.backwards, e.m0, e.m1, e.z0, e.z1,
        ST_Transform(coalesce(e.g, ST_MakeLine(a.p_lv95, b.p_lv95)), 'EPSG:2056', 'EPSG:4326') AS geometry
 FROM every e JOIN node a ON a.id = e.src JOIN node b ON b.id = e.dst
 WHERE e.src <> e.dst;

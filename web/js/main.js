@@ -1,15 +1,16 @@
 // Swiss ski runs: the page. Every number and every shape on it comes out of a SQL query
 // that DuckDB-WASM runs in this tab.
-import { $, h, fmt, metres, degrees, debounce, collection, bounds, runTitle, locator } from './util.js';
+import { $, h, fmt, metres, degrees, debounce, collection, bounds, runTitle, locator, lit } from './util.js';
 import { startDuckDB, sql, check, withFile } from './db.js';
 import { ahead, file, arrived } from './files.js';
-import { createMap, addLayers, applyMode, paintSun, setData, setVisible, pin, ink, MODES, DANGER, TOUCH } from './map.js';
+import { createMap, addLayers, applyMode, paintSun, setData, setVisible, pin, ink, MODES, DANGER, TOUCH, ACCENT } from './map.js';
 import { sunPosition, swissClock, swissInstant, daylight, clock, sunShare, sunShareSql, sunClass, SUN_STEPS } from './sun.js';
 import { lineChart } from './chart.js';
-import { loadOverview, loadForecast, loadBulletin, createEmptyTables, markFrost, sky } from './weather.js';
-import { buildGraph, nearestNode, findRoute, findReach, TIERS } from './route.js';
+import { loadOverview, loadForecast, loadBulletin, createEmptyTables, markFrost, markDanger, dangerOn, sky } from './weather.js';
+import { buildGraph, nearestNode, findRoute, findReach, heightsAlong, TIERS } from './route.js';
 import { initConsole } from './console.js';
 import { readState, writeState, hasCamera } from './url.js';
+import { takeControl, keepLoaded, watchConnection } from './offline.js';
 
 const PRESETS = [
   ['All downhill', 'downhill'],
@@ -124,8 +125,10 @@ FIRST_FILES.forEach(ahead);                // on their way while the engine star
 const read = async (name, statement) =>
   withFile(`${name}.parquet`, await file(name), (path) => sql(statement(`read_parquet('${path}')`)));
 
+// What the forecast and the avalanche bulletin say about a run, once they have come in.
+const WEATHER_COLUMNS = "'unknown' AS frost, NULL::INTEGER AS avalanche_level";
 async function loadTables() {
-  await read('runs', (from) => `CREATE TABLE runs AS SELECT *, 'unknown' AS frost FROM ${from}`);
+  await read('runs', (from) => `CREATE TABLE runs AS SELECT *, ${WEATHER_COLUMNS} FROM ${from}`);
   await read('lifts', (from) => `CREATE TABLE lifts AS FROM ${from}`);
   await read('ski_areas', (from) => `CREATE TABLE ski_areas AS FROM ${from}`);
   await read('snow_stations', (from) => `CREATE TABLE snow_station AS FROM ${from}`);
@@ -158,8 +161,9 @@ const cut = (line, from, to) => `ST_LineSubstring(${line}, ${from} / 1e6, ${to} 
 const late = {
   // cross-country trails, sledging runs and the rest, into the table the downhill runs are in
   otherRuns: later('the trails and other runs', async () => {
-    await read('runs_other', (from) => `INSERT INTO runs BY NAME SELECT *, 'unknown' AS frost FROM ${from}`);
+    await read('runs_other', (from) => `INSERT INTO runs BY NAME SELECT *, ${WEATHER_COLUMNS} FROM ${from}`);
     await markFrost();
+    await markDanger();
   }),
   stretches: later('the runs stretch by stretch', async () => {
     await late.otherRuns.start();          // stretches of every kind of run
@@ -178,7 +182,7 @@ const late = {
     await read('nodes', (from) => `CREATE TABLE node AS FROM ${from}`);
     await read('hops', (from) => `
       CREATE TABLE hop AS
-      SELECT h.* EXCLUDE (g0, g1, backwards),
+      SELECT h.* EXCLUDE (g0, g1),
              coalesce(CASE WHEN h.backwards THEN ST_Reverse(${cut('f.geometry', 'h.g0', 'h.g1')})
                            ELSE ${cut('f.geometry', 'h.g0', 'h.g1')} END,
                       ST_MakeLine(ST_Point(a.lon, a.lat), ST_Point(b.lon, b.lat))) AS geometry
@@ -418,6 +422,7 @@ async function showRun(p) {
     .flatMap(([term, value]) => [h('dt', {}, term), h('dd', {}, value)]));
   map.setFilter('run-selected', ['==', ['get', 'id'], p.id]);
   sync();
+  drawRunDanger().catch(() => {});
 
   try {
     await late.profiles.need();
@@ -449,8 +454,35 @@ async function showRun(p) {
     h('tr', {}, h('td', {}, `${fmt(point.x)} m`), h('td', {}, `${fmt(point.y)} m`), h('td', {}, `${fmt(point.slope)} %`))));
 }
 
+const DANGER_SOURCE = () => h('a', { href: 'https://www.slf.ch', target: '_blank', rel: 'noopener' }, 'SLF bulletin');
+const UNPATROLLED = 'An itinerary is neither groomed nor patrolled: check that it is open before you set off.';
+/**
+ * On an itinerary's card: what today's avalanche bulletin says for where it lies. From
+ * level 3 it comes with a warning, if the run reaches the heights the level is given for.
+ */
+async function drawRunDanger() {
+  const box = $('run-danger'), id = state.run;
+  const [run] = id ? await sql('SELECT colour FROM runs WHERE id = ?', [id]) : [];
+  const found = run?.colour === 'yellow' ? await dangerOn(id) : null;
+  if (state.run !== id) return;
+  const danger = found && DANGER.find((d) => d.level === found.level);
+  box.hidden = !danger;
+  if (!danger) { box.replaceChildren(); return; }
+  const warned = found.reaches && found.level >= 3;
+  box.classList.toggle('warned', warned);
+  box.replaceChildren(
+    h('span', { class: 'swatch', style: `background: ${danger.colour}` }),
+    h('b', {}, `Avalanche danger level ${danger.level} of 5, ${danger.name},`),
+    ` in ${found.region}${found.valid_until ? ` until ${swissTime(found.valid_until, { hour: '2-digit', minute: '2-digit' })}` : ''}. `,
+    found.core ? `${found.core} ` : '',
+    found.reaches ? '' : 'This run does not reach those heights. ',
+    warned ? `${UNPATROLLED} ` : '',
+    DANGER_SOURCE());
+}
+
 function closeRun() {
   state.run = null;
+  $('run-danger').hidden = true;
   $('run').hidden = true;
   $('run-hint').hidden = false;
   map.setFilter('run-selected', ['==', ['get', 'id'], '']);
@@ -626,13 +658,20 @@ async function startWeather() {
     fact('weather', `forecast for ${overview.areas} ski areas as of ${when(overview.at, { hour: '2-digit', minute: '2-digit' })}`);
     await Promise.all([drawAreas(), drawSnowCircles()]);
     await refresh();                       // the runs now know where they lie against 0 °C
-    say('weather', '');
+    // Without a connection the forecast is the last one this device was given: say how old it is.
+    const now = swissClock(), age = (Date.parse(`${now.date}T00:00Z`) - Date.parse(`${overview.at}Z`)) / 60_000 + now.minutes;
+    say('weather', age > 180
+      ? `The forecast is from ${when(overview.at, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}: no newer one could be fetched.`
+      : '');
   } catch (error) {
     say('weather', `No forecast: ${firstLine(error)}`, true);
   }
   try {
     const bulletin = await loadBulletin();
     setData(map, 'danger', bulletin.collection);
+    // the itineraries now know their danger level: on the card that is open, on the route that is shown
+    await drawRunDanger();
+    if (routed?.parts.some((part) => part.found && part.hops.some((hop) => hop.colour === 'yellow'))) await updateRoute();
     $('layers-note').textContent = bulletin.until
       ? `SLF bulletin, valid until ${swissTime(bulletin.until, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}.`
       : 'SLF bulletin.';
@@ -749,10 +788,13 @@ function clearRoute() {
 
 const liftKind = (leg) => (leg.lift_type ?? 'lift').replaceAll('_', ' ');
 const liftName = (leg) => leg.name ?? (leg.lift_type === 'railway' ? 'Train' : 'Lift');
+// How far a leg rises or falls, when that is more than a few metres.
+const rise = (leg) => leg.up_m >= 10 ? `, ${fmt(leg.up_m)} m up` : '';
+const fall = (leg) => leg.down_m >= 10 ? `, ${fmt(leg.down_m)} m down` : '';
 const LEG = {
-  lift: (leg) => [`↑ ${liftName(leg)}`, `${liftKind(leg)}, ${metres(leg.length_m)}`],
-  'ride down': (leg) => [`↓ ${liftName(leg)}`, `ride the ${liftKind(leg)} down, ${metres(leg.length_m)}`],
-  run: (leg) => [runTitle(leg), `${classOf('difficulty', leg.colour).label.split(' · ')[0].toLowerCase()} run, ${metres(leg.length_m)}`],
+  lift: (leg) => [`↑ ${liftName(leg)}`, `${liftKind(leg)}, ${metres(leg.length_m)}${rise(leg)}`],
+  'ride down': (leg) => [`↓ ${liftName(leg)}`, `ride the ${liftKind(leg)} down, ${metres(leg.length_m)}${fall(leg)}`],
+  run: (leg) => [runTitle(leg), `${classOf('difficulty', leg.colour).label.split(' · ')[0].toLowerCase()} run, ${metres(leg.length_m)}${fall(leg)}`],
   walk: (leg) => ['On foot', metres(leg.length_m)],
 };
 /** One step of the route. Pointing at it shows its stretch on the map. */
@@ -763,12 +805,16 @@ const legItem = (leg) => {
     : null;
   const point = () => hover(leg.shapes.filter(Boolean).map((shape) => ({ type: 'Feature', geometry: JSON.parse(shape), properties: { kind: 'leg' } })));
   return h('li', { tabindex: 0, onmouseenter: point, onmouseleave: () => hover(), onfocus: point, onblur: () => hover() },
-    key, title, ' ', h('small', {}, `${detail}, ${spell(leg.seconds)}`));
+    key, title, ' ', h('small', {}, `${detail}, ${spell(leg.seconds)}${leg.danger ? `, avalanche danger level ${leg.danger}` : ''}`));
 };
 const isRun = (leg) => leg.kind === 'run';
 const isLift = (leg) => leg.kind === 'lift' || leg.kind === 'ride down';
 const length = (legs, keep = () => true) => legs.filter(keep).reduce((sum, leg) => sum + leg.length_m, 0);
 const seconds = (legs) => legs.reduce((sum, leg) => sum + leg.seconds, 0);
+const skiedDown = (legs) => legs.filter(isRun).reduce((sum, leg) => sum + leg.down_m, 0);
+// What a route has of skiing, for its one line: nothing where it is lifts only.
+const skiing = (legs) => legs.some(isRun)
+  ? `${metres(length(legs, isRun))} and ${fmt(skiedDown(legs))} m down on skis, ` : 'no skiing, ';
 /** A rough time in words: "25 min", "1 h 05". */
 const spell = (s) => {
   const minutes = Math.max(1, Math.round(s / 60));
@@ -777,32 +823,115 @@ const spell = (s) => {
 
 let routed = null;        // the route on the map, { stops, parts }, for the GPX file
 const xml = (text) => String(text).replace(/[<>&"']/g, (c) => `&#${c.charCodeAt(0)};`);
+/** The height at `m` metres along a hop, from its list of [metres, height]. */
+function heightAt(points, m) {
+  let i = 1;
+  while (i < points.length - 1 && points[i][0] < m) i++;
+  const [m0, z0] = points[i - 1], [m1, z1] = points[i];
+  if (z0 == null || z1 == null) return null;
+  return z0 + (z1 - z0) * Math.max(0, Math.min(1, (m - m0) / ((m1 - m0) || 1)));
+}
+/** How far along its line each corner of a line lies, from 0 to 1. */
+function shares(coordinates) {
+  const squeeze = Math.cos(coordinates[0][1] * Math.PI / 180);
+  const run = [0];
+  for (let i = 1; i < coordinates.length; i++) {
+    run.push(run[i - 1] + Math.hypot((coordinates[i][0] - coordinates[i - 1][0]) * squeeze, coordinates[i][1] - coordinates[i - 1][1]));
+  }
+  return run.map((d) => d / (run.at(-1) || 1));
+}
+
 /**
  * The route on the map as GPX: a waypoint per stop and a track per part, for a watch or a
- * map app. It carries no heights; the app that reads it has its own.
+ * map app. Every point has its height, where the page knows the heights.
  */
 function gpx() {
   if (!routed) return null;
   const { stops, parts } = routed;
+  const ele = (z) => z == null ? '' : `<ele>${z.toFixed(0)}</ele>`;
   const at = ([lon, lat]) => `lat="${lat.toFixed(6)}" lon="${lon.toFixed(6)}"`;
   const tracks = parts.map((part, i) => {
     if (!part.found) return null;
     const points = [];
-    for (const hop of part.hops) {
+    part.hops.forEach((hop, h) => {
       const line = hop.shape ? JSON.parse(hop.shape) : null;
-      for (const point of line?.type === 'LineString' ? line.coordinates : []) {
+      if (line?.type !== 'LineString') return;
+      const along = shares(line.coordinates);
+      line.coordinates.forEach(([lon, lat], c) => {
         const last = points.at(-1);
-        if (!last || last[0] !== point[0] || last[1] !== point[1]) points.push(point);   // hops share their ends
-      }
-    }
+        if (last && last[0] === lon && last[1] === lat) return;                           // hops share their ends
+        points.push([lon, lat, part.heights ? heightAt(part.heights[h], along[c] * hop.length_m) : null]);
+      });
+    });
     return [`  <trk><name>${xml(`${stops[i].label} to ${stops[i + 1].label}`)}</name><trkseg>`,
-      ...points.map((point) => `    <trkpt ${at(point)}/>`), '  </trkseg></trk>'].join('\n');
+      ...points.map((point) => `    <trkpt ${at(point)}>${ele(point[2])}</trkpt>`), '  </trkseg></trk>'].join('\n');
   });
+  // a stop is as high as the part that leaves it starts, or as the part that reaches it ends
+  const stopHeight = (i) => parts[i]?.heights?.[0]?.[0]?.[1] ?? parts[i - 1]?.heights?.at(-1)?.at(-1)?.[1] ?? null;
   return ['<?xml version="1.0" encoding="UTF-8"?>',
     '<gpx version="1.1" creator="Swiss ski runs" xmlns="http://www.topografix.com/GPX/1/1">',
     `  <metadata><name>${xml(`${stops[0].label} to ${stops.at(-1).label}`)}</name></metadata>`,
-    ...stops.map((stop) => `  <wpt ${at([stop.lon, stop.lat])}><name>${xml(stop.label)}</name></wpt>`),
+    ...stops.map((stop, i) => `  <wpt ${at([stop.lon, stop.lat])}>${ele(stopHeight(i))}<name>${xml(stop.label)}</name></wpt>`),
     ...tracks.filter(Boolean), '</gpx>', ''].join('\n');
+}
+
+/** Under a route: the itineraries on it for which the bulletin's level is 3 or more. */
+async function drawRouteDanger(parts) {
+  const box = $('route-danger');
+  const ids = [...new Set(parts.filter((part) => part.found).flatMap((part) => part.hops)
+    .filter((hop) => hop.kind === 'run' && hop.colour === 'yellow').map((hop) => hop.feature_id))];
+  const rows = ids.length
+    ? await sql(`SELECT id, avalanche_level AS level FROM runs WHERE id IN (${ids.map(lit).join()}) AND avalanche_level >= 3`)
+    : [];
+  const danger = DANGER.find((d) => d.level === Math.max(...rows.map((row) => row.level)));
+  box.hidden = !danger;
+  if (!danger) { box.replaceChildren(); return new Map(); }
+  const one = rows.length === 1;
+  box.replaceChildren(
+    h('span', { class: 'swatch', style: `background: ${danger.colour}` }),
+    h('b', {}, `Avalanche danger level ${danger.level} of 5, ${danger.name},`),
+    ` on ${one ? 'an itinerary' : `${fmt(rows.length)} itineraries`} of this route today. `,
+    `${one ? UNPATROLLED : UNPATROLLED.replace('An itinerary is', 'Itineraries are').replace('it is open', 'they are open')} `,
+    DANGER_SOURCE());
+  return new Map(rows.map((row) => [row.id, row.level]));
+}
+
+/** The heights along the whole route as one chart. A point on it is a place on the map. */
+function drawRouteProfile(parts) {
+  const points = [];
+  let before = 0;
+  for (const part of parts.filter((p) => p.found && p.heights)) {
+    part.hops.forEach((hop, h) => {
+      for (const [m, z] of part.heights[h]) {
+        if (z == null) continue;
+        const last = points.at(-1);
+        if (last && last.x === before + m) continue;         // hops share their ends
+        points.push({ x: before + m, y: z, hop, share: m / (hop.length_m || 1) });
+      }
+      before += hop.length_m;
+    });
+  }
+  const box = $('route-chart');
+  box.hidden = points.length < 2;
+  if (box.hidden) { box.replaceChildren(); return; }
+  const total = points.at(-1).x;
+  const place = new Map();                                   // hop -> where a share of it lies on the map
+  const where = ({ hop, share }) => {
+    if (!place.has(hop)) {
+      const line = hop.shape ? JSON.parse(hop.shape) : null;
+      place.set(hop, line?.type === 'LineString' ? locator(line.coordinates) : null);
+    }
+    return place.get(hop)?.(share);
+  };
+  const what = (hop) => hop.kind === 'run' ? runTitle(hop) : hop.kind === 'walk' ? 'on foot' : liftName(hop);
+  lineChart(box, {
+    points, colour: ACCENT, wash: true, height: 150,
+    onPoint: (point) => { const at = point && where(point); hover(at && [mark('dot', at)]); },
+    xTicks: [{ x: 0, label: '0', anchor: 'start' }, { x: total, label: metres(total), anchor: 'end' }],
+    read: (point) => [`${fmt(point.y)} m`, `${metres(point.x)} along the route: ${what(point.hop)}`],
+    aria: `Elevation along the route, from ${fmt(points[0].y)} m to ${fmt(points.at(-1).y)} m over ${metres(total)}, `
+      + `between ${fmt(Math.min(...points.map((p) => p.y)))} m and ${fmt(Math.max(...points.map((p) => p.y)))} m.`,
+  });
 }
 function downloadGpx() {
   const text = gpx();
@@ -822,6 +951,8 @@ async function updateRoute({ fit = false } = {}) {
   sync();
   steps.replaceChildren();
   pisteBar($('route-bar'), []);
+  drawRouteProfile([]);
+  $('route-danger').hidden = true;
   routed = null;
   $('route-note').hidden = true;
   $('route-gpx').hidden = true;
@@ -850,6 +981,16 @@ async function updateRoute({ fit = false } = {}) {
     const found = parts.filter((part) => part.found);
     const shapes = collection(found.flatMap((part) => part.hops));
     setData(map, 'route', shapes);
+    // The heights come out of the runs' profiles. Without them there is still a route.
+    try {
+      await late.profiles.need();
+      for (const part of found) part.heights = await heightsAlong(part.hops);
+    } catch (error) {
+      console.warn(error);
+    }
+    drawRouteProfile(parts);
+    const warned = await drawRouteDanger(parts);
+    for (const leg of found.flatMap((part) => part.legs)) leg.danger = warned.get(leg.feature_id);
     if (found.length) routed = { stops: [...stops], parts };
     $('route-note').hidden = $('route-gpx').hidden = !found.length;
 
@@ -874,7 +1015,7 @@ async function updateRoute({ fit = false } = {}) {
       several && missing ? `${count(missing, 'no way')}.` : null,
       several && harder ? `${count(harder, `no way on ${tier.label}`)} and takes harder runs.` : null,
       found.length
-        ? `${metres(length(all))}${several ? ' in all' : ''}, about ${spell(seconds(all))}: ${metres(length(all, isRun))} on skis, ${counted(all.filter(isLift).length, 'lift')}.`
+        ? `${metres(length(all))}${several ? ' in all' : ''}, about ${spell(seconds(all))}: ${skiing(all)}${counted(all.filter(isLift).length, 'lift')}.`
         : null].filter(Boolean).join(' ');
     // The skiing by piste colour, as one bar.
     pisteBar($('route-bar'), ['green', 'blue', 'red', 'black', 'yellow', 'unknown']
@@ -1220,12 +1361,15 @@ async function restoreRoute() {
 }
 
 // For the browser's console and for scripts/smoke.mjs: `await skiApp.sql('FROM runs LIMIT 5')`.
-const api = { map, sql, state, arrived, showView, showRun, showRunById, closeRun, selectArea, closeArea, setMode, setSun, applyWhere, addStop, placeStop, removeStop, updateRoute, clearRoute, startFromHere, gpx, search, sqlConsole };
+const api = { map, sql, state, arrived, markDanger, showView, showRun, showRunById, closeRun, selectArea, closeArea, setMode, setSun, applyWhere, addStop, placeStop, removeStop, updateRoute, clearRoute, startFromHere, gpx, search, sqlConsole };
 
 try {
   wire();
+  watchConnection((text) => say('connection', text));
   status('Starting…');
-  await Promise.all([startDuckDB(), mapLoaded]);
+  // The engine starts once the service worker answers for the page, so that it is kept too.
+  const controlled = takeControl();
+  await Promise.all([controlled.then(startDuckDB), mapLoaded]);
   addLayers(map);
   status('Reading the runs, lifts and ski areas…');
   await loadTables();
@@ -1248,6 +1392,8 @@ try {
   const files = Object.values(arrived);
   fact('files', `${fmt(files.reduce((sum, f) => sum + f.bytes, 0) / 1e6, 1)} MB of data in ${files.length} files, ${files.filter((f) => f.kept).length} of them held by this browser from an earlier visit`);
   window.skiApp.settled = true;
+  // For the next visit, with or without a connection. `kept`: how many files that added, null without a service worker.
+  window.skiApp.offline = { controlled: await controlled, kept: await keepLoaded() };
 } catch (error) {
   console.error(error);
   status(`Could not start: ${error.message ?? error}`, true);

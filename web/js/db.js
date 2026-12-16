@@ -8,12 +8,10 @@ let db, conn;
 
 export async function startDuckDB() {
   const bundle = await duckdb.selectBundle(duckdb.getJsDelivrBundles());
-  // A worker has to come from this page's origin, so wrap the CDN script.
-  const workerUrl = URL.createObjectURL(
-    new Blob([`importScripts("${bundle.mainWorker}");`], { type: 'text/javascript' }));
-  db = new duckdb.AsyncDuckDB(new duckdb.ConsoleLogger(duckdb.LogLevel.WARNING), new Worker(workerUrl));
+  // A worker has to come from this page's origin: duckdb-worker.js fetches the CDN's script.
+  const worker = new Worker(new URL(`duckdb-worker.js?script=${encodeURIComponent(bundle.mainWorker)}`, import.meta.url));
+  db = new duckdb.AsyncDuckDB(new duckdb.ConsoleLogger(duckdb.LogLevel.WARNING), worker);
   await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
-  URL.revokeObjectURL(workerUrl);
   conn = await db.connect();
   await conn.query('INSTALL spatial; LOAD spatial;');
   await conn.query('SET geometry_always_xy = true');   // lon, lat: what the spheroid functions need

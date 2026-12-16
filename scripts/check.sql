@@ -35,6 +35,8 @@ FROM (VALUES
   ('places in the routing graph',   (SELECT count(*) FROM 'web/data/nodes.parquet'), 8000),
   ('hops in the routing graph',     (SELECT count(*) FROM 'web/data/hops.parquet'), 15000),
   ('lifts and runs with a time',    (SELECT count(*) FROM 'web/data/hops.parquet' WHERE kind <> 'walk' AND seconds > 0), 12000),
+  ('lifts and runs with their heights', (SELECT count(*) FROM 'web/data/hops.parquet' WHERE kind <> 'walk' AND z0 IS NOT NULL AND z1 IS NOT NULL), 12000),
+  ('runs that lead down, lifts that lead up', (SELECT count(*) FROM 'web/data/hops.parquet' WHERE kind = 'run' AND z0 > z1 OR kind = 'lift' AND z1 > z0), 12000),
   ('stretches with a bearing',      (SELECT count(*) FROM 'web/data/run_segments.parquet' WHERE aspect_deg IS NOT NULL), 20000),
   ('files in the list for the page', (SELECT count(*) FROM read_json('web/data/manifest.json') WHERE bytes > 0 AND len(hash) = 64), 9),
   ('snow stations with a depth',    (SELECT count(*) FROM 'web/data/snow_stations.parquet'), 0)

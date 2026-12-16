@@ -8,6 +8,7 @@
 //     With the same conditions in the WHERE after the pattern, a query that asks for the
 //     path searches from every vertex: 3.3 s here on 31,065 stops instead of 26 ms.
 import { sql } from './db.js';
+import { lit } from './util.js';
 
 /** What a skier accepts, from least to most. `key` is the edge label in the property graph. */
 export const TIERS = [
@@ -56,13 +57,59 @@ function legs(hops) {
     if (same) {
       last.length_m += hop.length_m;
       last.seconds += hop.seconds;
+      last.down_m += down(hop);
+      last.up_m += up(hop);
       last.shapes.push(hop.shape);
       if (hop.kind === 'ride down') last.kind = 'ride down';   // a train ride with a stretch downhill
     } else {
-      out.push({ ...hop, shape: undefined, shapes: [hop.shape] });   // the shapes: to point at the leg on the map
+      // the shapes: to point at the leg on the map
+      out.push({ ...hop, down_m: down(hop), up_m: up(hop), shape: undefined, shapes: [hop.shape] });
     }
   }
   return out;
+}
+// Metres of height lost or gained over a hop, from the heights of its two ends.
+const down = (hop) => Math.max(0, (hop.z0 ?? 0) - (hop.z1 ?? 0));
+const up = (hop) => Math.max(0, (hop.z1 ?? 0) - (hop.z0 ?? 0));
+
+/**
+ * How high the way lies, hop by hop: for each hop a list of [metres along the hop, height],
+ * in the direction of travel. A run's heights come out of its profile; a lift is a straight
+ * line between its stations; a few steps on foot stay level.
+ */
+export async function heightsAlong(hops) {
+  const runs = [...new Set(hops.filter((hop) => hop.kind === 'run' && hop.m0 != null).map((hop) => hop.feature_id))];
+  const profile = new Map();
+  const rows = runs.length
+    ? await sql(`SELECT run_id, elevation_m FROM run_profile WHERE run_id IN (${runs.map(lit).join()}) ORDER BY run_id, seq`)
+    : [];
+  for (const row of rows) {
+    if (!profile.has(row.run_id)) profile.set(row.run_id, []);
+    profile.get(row.run_id).push(row.elevation_m);
+  }
+  let level = hops.find((hop) => hop.z0 != null)?.z0 ?? null;
+  return hops.map((hop) => {
+    const heights = profile.get(hop.feature_id);
+    let points;
+    if (hop.kind === 'run' && heights?.length > 1 && hop.m1 > hop.m0) {
+      // the heights are spread evenly along the run's line; the hop covers those from a to b
+      const last = heights.length - 1, a = hop.m0 / 1e6 * last, b = hop.m1 / 1e6 * last;
+      const at = (p) => {
+        const i = Math.min(Math.floor(p), last - 1);
+        return heights[i] + (p - i) * (heights[i + 1] - heights[i]);
+      };
+      const places = [a];
+      for (let i = Math.floor(a) + 1; i < b; i++) places.push(i);
+      places.push(b);
+      points = places.map((p) => [(p - a) / (b - a) * hop.length_m, at(p)]);
+      if (hop.backwards) points = points.map(([m, z]) => [hop.length_m - m, z]).reverse();
+    } else {
+      const start = hop.z0 ?? level;
+      points = [[0, start], [hop.length_m, hop.z1 ?? start]];
+    }
+    level = points.at(-1)[1];
+    return points;
+  });
 }
 
 /**
@@ -89,7 +136,7 @@ export async function findRoute(a, b, from) {
         FROM taken t JOIN unit_${tier.table} u ON u.rowid = t.edge
         GROUP BY u.hop)
       SELECT p.step, h.kind, h.feature_id, h.name, h.ref, h.described, h.colour, h.lift_type,
-             h.level, h.length_m, h.seconds, ST_AsGeoJSON(h.geometry) AS shape
+             h.level, h.length_m, h.seconds, h.backwards, h.m0, h.m1, h.z0, h.z1, ST_AsGeoJSON(h.geometry) AS shape
       FROM per_hop p JOIN hop h ON h.id = p.hop
       ORDER BY p.step`);
     if (hops.length) return done({ found: true, linked: true, tier, hops, legs: legs(hops) });

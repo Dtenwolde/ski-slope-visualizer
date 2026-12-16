@@ -132,11 +132,18 @@ const LEVELS = { low: 1, moderate: 2, considerable: 3, high: 4, very_high: 5 };
 /** Today's avalanche bulletin: one polygon per region, and the level at each ski area. */
 export async function loadBulletin() {
   const bulletin = await getJSON(BULLETIN);
+  const height = (text) => /^\d+$/.test(text ?? '') ? Number(text) : null;
   const features = bulletin.features.map((f) => {
     const p = f.properties;
     const rating = (p.dangerRatings ?? [])
       .map((r) => ({ level: LEVELS[r.mainValue] ?? 0, name: r.mainValue.replace('_', ' ') }))
       .sort((a, b) => b.level - a.level)[0];
+    // A region's level is given for part of it, the "core zone": the avalanche problems
+    // rated at that level say above or below which height. Where one of them names no
+    // height, the level holds at every height.
+    const zones = (p.avalancheProblems ?? []).filter((x) => rating && LEVELS[x.dangerRatingValue] === rating.level)
+      .map((x) => ({ above: height(x.elevation?.lowerBound), below: height(x.elevation?.upperBound), text: x.customData?.CH?.coreZoneText }));
+    const bound = (side, pick) => zones.length && zones.every((z) => z[side] != null) ? pick(...zones.map((z) => z[side])) : null;
     return {
       type: 'Feature',
       geometry: f.geometry,
@@ -148,13 +155,24 @@ export async function loadBulletin() {
         valid_from: p.validTime?.startTime ?? null,
         valid_until: p.validTime?.endTime ?? null,
         problems: (p.avalancheProblems ?? []).map((x) => x.customData?.CH?.coreZoneText ?? x.problemType).join(' '),
+        core: [...new Set(zones.map((z) => z.text).filter(Boolean))].join(' '),
+        core_above_m: bound('above', Math.min),
+        core_below_m: bound('below', Math.max),
       },
     };
   });
+  // Without a connection the answer may be one kept from an earlier day. A bulletin that
+  // has run out is no bulletin: better none than yesterday's danger level given as today's.
+  const last = features.map((f) => f.properties.valid_until).filter(Boolean).sort().at(-1);
+  if (last && Date.parse(last) < Date.now() - 2 * 3_600_000) {
+    const ran = new Date(last).toLocaleString('en-GB', { timeZone: 'Europe/Zurich', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    throw new Error(`the last one this device has ran out on ${ran}`);
+  }
   await tableFromRows('avalanche',
     features.map((f) => ({ ...f.properties, shape: JSON.stringify(f.geometry) })), `
     region_id::VARCHAR AS region_id, region::VARCHAR AS region, level::INTEGER AS level, danger::VARCHAR AS danger,
     valid_from::VARCHAR AS valid_from, valid_until::VARCHAR AS valid_until, problems::VARCHAR AS problems,
+    core::VARCHAR AS core, core_above_m::INTEGER AS core_above_m, core_below_m::INTEGER AS core_below_m,
     ST_GeomFromGeoJSON(shape) AS geometry`);
   // Which region is each ski area in? A point-in-polygon join.
   await sql(`
@@ -163,8 +181,40 @@ export async function loadBulletin() {
            arg_max(b.region, b.level) AS region, arg_max(b.valid_until, b.level) AS valid_until
     FROM ski_areas a JOIN avalanche b ON ST_Contains(b.geometry, ST_Point(a.lon, a.lat))
     GROUP BY a.id`);
+  await markDanger();
   const until = features.map((f) => f.properties.valid_until).filter(Boolean).sort().at(-1);
   return { collection: { type: 'FeatureCollection', features }, until, regions: features.length };
+}
+
+// Does run `r` reach the heights that region `a`'s level is given for?
+const REACHES = `(a.core_above_m IS NULL OR r.top_m IS NULL OR r.top_m >= a.core_above_m)
+             AND (a.core_below_m IS NULL OR r.bottom_m IS NULL OR r.bottom_m <= a.core_below_m)`;
+
+/**
+ * The danger level that holds for each downhill run: the highest among the regions it
+ * crosses whose level is given for heights the run reaches. A column of `runs`, like frost.
+ * Said again when more runs have been read; before there is a bulletin it changes nothing.
+ */
+export async function markDanger() {
+  await sql('UPDATE runs SET avalanche_level = NULL WHERE avalanche_level IS NOT NULL');
+  await sql(`
+    UPDATE runs SET avalanche_level = d.level
+    FROM (SELECT r.id, max(a.level) AS level
+          FROM runs r JOIN avalanche a ON ST_Intersects(a.geometry, r.geometry)
+          WHERE r.downhill AND a.level > 0 AND ${REACHES}
+          GROUP BY r.id) d
+    WHERE d.id = runs.id`);
+}
+
+/** What the bulletin says for where one run lies: the region whose level holds for it, else the one with the highest. */
+export async function dangerOn(runId) {
+  const [found] = await sql(`
+    SELECT a.level, a.region, a.valid_until, a.core, ${REACHES} AS reaches
+    FROM runs r JOIN avalanche a ON ST_Intersects(a.geometry, r.geometry)
+    WHERE r.id = ? AND a.level > 0
+    ORDER BY reaches DESC, a.level DESC
+    LIMIT 1`, [runId]);
+  return found ?? null;
 }
 
 /** The tables exist from the start, empty, so that queries never meet a missing table. */
@@ -173,6 +223,7 @@ export async function createEmptyTables() {
     CREATE TABLE area_weather (ski_area_id VARCHAR, temperature_c DOUBLE, gusts_kmh DOUBLE, weather_code INTEGER,
                                freezing_level_m DOUBLE, snow_past_cm DOUBLE, snow_next_cm DOUBLE, observed_at VARCHAR);
     CREATE TABLE avalanche (region_id VARCHAR, region VARCHAR, level INTEGER, danger VARCHAR, valid_from VARCHAR,
-                            valid_until VARCHAR, problems VARCHAR, geometry GEOMETRY);
+                            valid_until VARCHAR, problems VARCHAR, core VARCHAR, core_above_m INTEGER, core_below_m INTEGER,
+                            geometry GEOMETRY);
     CREATE TABLE area_danger (ski_area_id VARCHAR, level INTEGER, danger VARCHAR, region VARCHAR, valid_until VARCHAR);`);
 }

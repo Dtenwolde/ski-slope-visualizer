@@ -1,0 +1,15 @@
+{
+  "name": "Swiss ski runs",
+  "short_name": "Ski runs",
+  "description": "Every ski run, lift and ski area in Switzerland on a 3D map: difficulty, steepness, sun, snow, avalanche danger, and routes from lift to lift.",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
