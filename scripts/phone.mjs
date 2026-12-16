@@ -99,9 +99,22 @@ try {
   expect(dot === 1, 'the chart points along the run on the map');
   await shot(page, 'phone-3-run');
 
+  // ---- the sun colouring: the day, the slider and the line under it fit the narrow panel
+  await page.locator('#run-close').tap();
+  await page.locator('#modes button[data-mode=sun]').tap();
+  await page.waitForTimeout(5000);
+  const sun = await page.evaluate(() => ({ controls: !document.getElementById('sun-controls').hidden, said: document.getElementById('sun-said').textContent,
+    classes: document.querySelectorAll('#stats tbody tr').length, modes: document.querySelectorAll('#modes button').length }));
+  print('Sun colouring', { ...sun, layout: await layout(page) });
+  expect(sun.controls && sun.said.includes('the sun stands') && sun.classes >= 1 && !(await layout(page)).widerThanScreen, 'the sun colouring and its controls fit the phone');
+  await shot(page, 'phone-3b-sun');
+  await page.locator('#modes button[data-mode=difficulty]').tap();
+  await page.waitForTimeout(1000);
+
   // ---- a route picked with two taps on the map
   await page.locator('#tab-route').tap();
-  const picking = await page.evaluate(() => ({ picking: skiApp.state.picking, button: document.getElementById('add-stop').textContent.trim() }));
+  const picking = await page.evaluate(() => ({ picking: skiApp.state.picking, button: document.getElementById('add-stop').textContent.trim(),
+    fromHere: !document.getElementById('from-here').hidden }));
   const ends = await page.evaluate(async () => {
     const at = async (label) => (await skiApp.sql('SELECT lon, lat FROM node WHERE label = ?', [label]))[0];
     const a = await at('Matterhorn Express 1 (bottom station)'), b = await at('Furi - Trockener Steg (top station)');
@@ -117,9 +130,10 @@ try {
   await page.waitForTimeout(2500);
   const route = await page.evaluate(() => ({ stops: skiApp.state.stops.map((s) => s.label), picking: skiApp.state.picking,
     result: document.getElementById('route-result').textContent, steps: document.querySelectorAll('#route-steps li').length,
-    pins: document.querySelectorAll('.pin').length }));
+    pins: document.querySelectorAll('.pin').length, gpx: !document.getElementById('route-gpx').hidden }));
   print('Route by two taps', { before: picking, ...route, layout: await layout(page) });
-  expect(picking.picking && picking.button.includes('Tap the map'), 'the Route tab asks for a tap on the map');
+  expect(picking.picking && picking.button.includes('Tap the map') && picking.fromHere, 'the Route tab asks for a tap on the map, or offers to start from where the phone is');
+  expect(route.result.includes(', about ') && route.gpx && !(await layout(page)).widerThanScreen, 'the route says how long it takes and offers its GPX file');
   expect(route.stops.length === 2 && route.steps >= 1 && route.pins === 2 && !route.picking, 'two taps make a route');
   await shot(page, 'phone-4-route');
 

@@ -44,7 +44,7 @@
           </tr></thead>
           <tbody></tbody>
         </table>
-        <p class="note">Snow in cm: forecast for the next three days, and the depth measured nearby. Areas with less than 10 km of runs are found by the search.</p>
+        <p class="note">Snow in cm: forecast for the next three days, and the depth measured nearby. An area that crosses the border is shown whole. Areas with less than 10 km of runs are found by the search.</p>
       </div>
 
       <div id="area-card" hidden>
@@ -80,6 +80,16 @@
       <div class="field"><span id="mode-label">Colour the runs by</span>
         <div id="modes" class="segmented" role="radiogroup" aria-labelledby="mode-label"></div>
       </div>
+      <!-- The day and the time the sun colouring is for. -->
+      <div id="sun-controls" class="field" hidden>
+        <span>Sun on</span>
+        <div class="row">
+          <input id="sun-date" type="date" aria-label="Day">
+          <button id="sun-now" type="button" title="The time it is now; in the dark, the middle of today">Now</button>
+        </div>
+        <input id="sun-time" type="range" step="15" aria-label="Time of day, from sunrise to sunset">
+        <output id="sun-said" for="sun-date sun-time"></output>
+      </div>
       <h3>Runs in view</h3>
       <table id="stats"><thead><tr></tr></thead><tbody></tbody><tfoot></tfoot></table>
       <p class="note" id="mode-note"></p>
@@ -92,13 +102,18 @@
       <p class="note">From one lift or run to another, through as many stops as you like. Lifts go up, runs go down; trains count as lifts.</p>
       <ol id="stops"></ol>
       <button id="add-stop" type="button" class="end"><b>A</b><span>Add a start</span></button>
+      <button id="from-here" type="button" hidden title="The lift or run nearest to you. Your position stays in this browser.">Start from where I am</button>
       <label class="field"><span>I accept</span>
         <select id="tier"></select>
       </label>
       <div id="route-result" role="status"></div>
       <div id="route-bar" class="split" role="img" hidden></div>
       <div id="route-steps"></div>
-      <button id="route-clear" type="button" hidden>Clear the route</button>
+      <p id="route-note" class="note" hidden>Times are rough: a lift at its ride time, skiing at a steady 20 km/h, no queues or breaks.</p>
+      <div id="route-actions">
+        <button id="route-gpx" type="button" hidden title="The route as a GPX track, for a watch or a map app">Download GPX</button>
+        <button id="route-clear" type="button" hidden>Clear the route</button>
+      </div>
     </section>
 
     <footer>

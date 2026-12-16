@@ -1,6 +1,6 @@
 -- Derived tables, after scripts/prepare.sql:
---   run_segments  each run cut into stretches of one steepness class
---   node, hop     lifts and runs as a graph, for routing
+--   run_segments  each run cut into stretches of one steepness class, with the way each faces
+--   node, hop     lifts and runs as a graph, for routing, with the time each hop takes
 --   runs.described  for a run without a name: where it leads, in a few words
 --   snow_station  SLF's measured snow depths (a snapshot, see scripts/fetch.sh)
 --   ski_area_snow the nearest of those stations for each ski area
@@ -20,6 +20,11 @@ SET geometry_always_xy = true;
 --
 -- Classes follow the Swiss piste guideline: 2 is what a blue run may have (up to 25 %),
 -- 3 a red one (up to 40 %), 4 and 5 are black territory.
+--
+-- aspect_deg is the compass bearing a stretch descends in: the mean over its steps, each
+-- taken over the same 75 m as its gradient. Of the length that slopes at all, 92 % heads
+-- within 45 degrees of its stretch's bearing, so the stretches are not cut any finer for it.
+-- Together with the gradient it says how the sun strikes the stretch (the page's "Sun").
 CREATE OR REPLACE TABLE run_segments AS
 WITH line AS (
   SELECT r.id AS run_id, r.ski_area_id,
@@ -29,11 +34,19 @@ WITH line AS (
   FROM runs r JOIN runs_world w USING (id)
   WHERE r.geometry_type = 'LINESTRING' AND len(w.elevationProfile.heights) >= 2
 ),
+around AS (   -- for each step, the two heights its gradient is taken between
+  SELECT run_id, i, g, h, res, greatest(i - 1, 1) AS lo, least(i + 2, len(h)) AS hi
+  FROM line, unnest(range(1, len(h))) AS t(i)
+),
 step AS (
   SELECT run_id, i,
-         100 * abs(h[greatest(i - 1, 1)] - h[least(i + 2, len(h))])
-             / ((least(i + 2, len(h)) - greatest(i - 1, 1)) * res) AS slope_pct
-  FROM line, unnest(range(1, len(h))) AS t(i)
+         100 * abs(h[lo] - h[hi]) / ((hi - lo) * res) AS slope_pct,
+         -- from the higher of the two points to the lower, in radians from north
+         CASE WHEN h[lo] >= h[hi]
+              THEN ST_Azimuth(ST_LineInterpolatePoint(g, (lo - 1) / (len(h) - 1)), ST_LineInterpolatePoint(g, (hi - 1) / (len(h) - 1)))
+              ELSE ST_Azimuth(ST_LineInterpolatePoint(g, (hi - 1) / (len(h) - 1)), ST_LineInterpolatePoint(g, (lo - 1) / (len(h) - 1)))
+         END AS heading
+  FROM around
 ),
 classed AS (
   SELECT *,
@@ -48,6 +61,7 @@ marked AS (   -- a stretch begins where the class changes
 ),
 stretch AS (
   SELECT run_id, seq, any_value(steepness) AS steepness, avg(slope_pct) AS slope_pct,
+         (degrees(atan2(sum(sin(heading)), sum(cos(heading)))) + 360) % 360 AS aspect_deg,
          min(i) AS first_step, max(i) AS last_step
   FROM marked
   GROUP BY run_id, seq
@@ -57,6 +71,7 @@ SELECT s.run_id,
        s.seq,
        s.steepness,
        round(s.slope_pct, 1)                      AS slope_pct,
+       round(s.aspect_deg)                        AS aspect_deg,
        round((s.first_step - 1) * l.res)          AS from_m,
        round(s.last_step * l.res)                 AS to_m,
        ST_Transform(ST_LineSubstring(l.g, (s.first_step - 1) / (len(l.h) - 1), s.last_step / (len(l.h) - 1)),
@@ -72,6 +87,10 @@ FROM stretch s JOIN line l USING (run_id);
 -- hop.level says what a skier has to accept to use it: 0 a lift up or a few steps,
 --       1 a green or blue run, 2 red, 3 black, 4 an itinerary or a run of unknown
 --       difficulty, 5 riding a cabin or a train down.
+--
+-- hop.seconds is a rough time for it, without queues or breaks: a lift at its own ride time
+--       where OpenStreetMap has one, else at the usual speed of its kind; a piste at a steady
+--       20 km/h, an itinerary at 12 km/h, steps on foot at 4 km/h.
 --
 -- OpenStreetMap does not always join a run to the lift it starts at, so ends that lie within
 -- 30 m of each other are taken for one place, and a run passes a place that lies within 30 m
@@ -93,8 +112,26 @@ FROM (SELECT *, lv95(geometry) AS g,
 -- so such a piece is ridden either way as a lift; otherwise a train up a mountain would
 -- end at the first piece that seems to point the other way. Only a piece of 150 m or more
 -- that rises 10 m or more, and by 2.5 % or more, counts as going down in one direction.
+-- How fast lifts run, from those anywhere in the world that carry a ride time: the median
+-- by kind, and for chair lifts and the like by whether the chairs detach (4.6 m/s against
+-- 2.1 m/s). Ride times that give a speed no lift has (under 0.3 or over 12 m/s) are typing
+-- errors and are left out; a kind with fewer than 30 good ones (funiculars) gets none.
+CREATE OR REPLACE TEMP TABLE lift_speed AS
+SELECT liftType AS lift_type, detachable, grouping(detachable) = 1 AS any_grip, median(m / duration) AS mps
+FROM (SELECT liftType, detachable, duration, ST_Length_Spheroid(geometry) AS m
+      FROM lifts_world
+      WHERE duration > 0 AND status = 'operating' AND ST_GeometryType(geometry) = 'LINESTRING')
+WHERE m / duration BETWEEN 0.3 AND 12
+GROUP BY GROUPING SETS ((liftType, detachable), (liftType))
+HAVING count(*) >= 30;
+
 CREATE OR REPLACE TEMP TABLE lift_line AS        -- bottom first
 SELECT id, name, lift_type, ski_area_id,
+       -- metres per second: its own ride time if that is believable, else the usual for its kind
+       coalesce(CASE WHEN duration_s > 0 AND length_m / duration_s BETWEEN 0.3 AND 12 THEN length_m / duration_s END,
+                (SELECT mps FROM lift_speed s WHERE s.lift_type = l.lift_type AND NOT s.any_grip AND s.detachable = l.detachable),
+                (SELECT mps FROM lift_speed s WHERE s.lift_type = l.lift_type AND s.any_grip),
+                CASE lift_type WHEN 'funicular' THEN 5 WHEN 'railway' THEN 5.5 ELSE 2.5 END) AS mps,
        -- The pieces of a railway have no names. A place along the track is called by its village.
        CASE WHEN name IS NULL AND lift_type = 'railway' THEN 'Railway' || coalesce(' at ' || locality, '') END AS track_label,
        lift_type IN ('cable_car', 'gondola', 'funicular', 'railway', 'mixed_lift') AS rides_down,
@@ -104,7 +141,7 @@ FROM (SELECT *, lv95(geometry) AS g,
              ST_Z(ST_StartPoint(geometry)) <= ST_Z(ST_EndPoint(geometry)) AS bottom_first,
              abs(ST_Z(ST_StartPoint(geometry)) - ST_Z(ST_EndPoint(geometry))) AS rise
       FROM lifts
-      WHERE status = 'operating' AND ski_area_id IS NOT NULL);
+      WHERE status = 'operating' AND ski_area_id IS NOT NULL) l;
 
 -- Where runs cross or merge without sharing an end.
 CREATE OR REPLACE TEMP TABLE crossing AS
@@ -218,6 +255,7 @@ WITH run_part AS (
   SELECT h.src, h.dst, 'run' AS kind, r.id AS feature_id, r.name, r.ref, d.described, r.colour, NULL AS lift_type,
          CASE r.colour WHEN 'green' THEN 1 WHEN 'blue' THEN 1 WHEN 'red' THEN 2 WHEN 'black' THEN 3 ELSE 4 END AS level,
          h.length_m,
+         CASE WHEN r.colour IN ('green', 'blue', 'red', 'black') THEN 20 ELSE 12 END / 3.6 AS mps,
          CASE WHEN h.f1 > h.f0 THEN ST_LineSubstring(r.g, h.f0, h.f1) END AS g,
          r.oneway
   FROM run_hop h JOIN piste r ON r.id = h.run_id LEFT JOIN run_described d ON d.run_id = r.id
@@ -230,28 +268,29 @@ lift_end AS (
 ),
 every AS (
   -- a run, downhill
-  SELECT src, dst, kind, feature_id, name, ref, described, colour, lift_type, level, length_m, g FROM run_part WHERE length_m >= 15
+  SELECT src, dst, kind, feature_id, name, ref, described, colour, lift_type, level, length_m, mps, g FROM run_part WHERE length_m >= 15
   UNION ALL
   -- the few runs mapped as two-way
-  SELECT dst, src, kind, feature_id, name, ref, described, colour, lift_type, level, length_m, ST_Reverse(g) FROM run_part WHERE length_m >= 15 AND NOT oneway
+  SELECT dst, src, kind, feature_id, name, ref, described, colour, lift_type, level, length_m, mps, ST_Reverse(g) FROM run_part WHERE length_m >= 15 AND NOT oneway
   UNION ALL
   -- places less than 15 m apart along a run: a few steps, either way
-  SELECT src, dst, 'walk', NULL, NULL, NULL, NULL, NULL, NULL, 0, length_m, NULL FROM run_part WHERE length_m < 15
+  SELECT src, dst, 'walk', NULL, NULL, NULL, NULL, NULL, NULL, 0, length_m, 4 / 3.6, NULL FROM run_part WHERE length_m < 15
   UNION ALL
-  SELECT dst, src, 'walk', NULL, NULL, NULL, NULL, NULL, NULL, 0, length_m, NULL FROM run_part WHERE length_m < 15
+  SELECT dst, src, 'walk', NULL, NULL, NULL, NULL, NULL, NULL, 0, length_m, 4 / 3.6, NULL FROM run_part WHERE length_m < 15
   UNION ALL
   -- a lift, up
-  SELECT e.bottom, e.top, 'lift', l.id, l.name, NULL, NULL, NULL, l.lift_type, 0, ST_Length(l.g), l.g
+  SELECT e.bottom, e.top, 'lift', l.id, l.name, NULL, NULL, NULL, l.lift_type, 0, ST_Length(l.g), l.mps, l.g
   FROM lift_line l JOIN lift_end e ON e.feature = l.id
   UNION ALL
   -- cabins and trains also carry people down; a level piece of track is a lift either way
   SELECT e.top, e.bottom, CASE WHEN l.level_track THEN 'lift' ELSE 'ride down' END, l.id, l.name, NULL, NULL, NULL, l.lift_type,
-         CASE WHEN l.level_track THEN 0 ELSE 5 END, ST_Length(l.g), ST_Reverse(l.g)
+         CASE WHEN l.level_track THEN 0 ELSE 5 END, ST_Length(l.g), l.mps, ST_Reverse(l.g)
   FROM lift_line l JOIN lift_end e ON e.feature = l.id WHERE l.rides_down
 )
 SELECT row_number() OVER (ORDER BY src, dst, kind, feature_id) AS id,
        e.src, e.dst, e.kind, e.feature_id, e.name, e.ref, e.described, e.colour, e.lift_type, e.level,
        round(e.length_m, 1) AS length_m,
+       round(e.length_m / e.mps)::INTEGER AS seconds,
        ST_Transform(coalesce(e.g, ST_MakeLine(a.p_lv95, b.p_lv95)), 'EPSG:2056', 'EPSG:4326') AS geometry
 FROM every e JOIN node a ON a.id = e.src JOIN node b ON b.id = e.dst
 WHERE e.src <> e.dst;

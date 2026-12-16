@@ -20,7 +20,7 @@ SELECT canton,
        round(sum(length_m) / 1000)       AS km,
        ST_Collect(list(geometry))        AS shape
 FROM runs
-WHERE downhill AND geometry_type = 'LINESTRING'
+WHERE downhill AND geometry_type = 'LINESTRING' AND country = 'CH'   -- not the far side of the areas that cross the border
 GROUP BY canton
 ORDER BY km DESC;
 
@@ -83,7 +83,7 @@ ORDER BY p.seq;
 -- 8. Chart: a heat map. Kilometres of piste by canton and colour.
 SELECT canton, colour, round(sum(length_m) / 1000) AS km
 FROM runs
-WHERE downhill AND colour <> 'unknown'
+WHERE downhill AND colour <> 'unknown' AND country = 'CH'
 GROUP BY canton, colour
 HAVING sum(length_m) > 5000
 ORDER BY canton, colour;

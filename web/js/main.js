@@ -2,7 +2,8 @@
 // that DuckDB-WASM runs in this tab.
 import { $, h, fmt, metres, degrees, debounce, collection, bounds, runTitle, locator } from './util.js';
 import { startDuckDB, sql, check } from './db.js';
-import { createMap, addLayers, applyMode, setData, setVisible, pin, ink, MODES, DANGER, TOUCH } from './map.js';
+import { createMap, addLayers, applyMode, paintSun, setData, setVisible, pin, ink, MODES, DANGER, TOUCH } from './map.js';
+import { sunPosition, swissClock, swissInstant, daylight, clock, sunShare, sunShareSql, sunClass, SUN_STEPS } from './sun.js';
 import { lineChart } from './chart.js';
 import { loadOverview, loadForecast, loadBulletin, createEmptyTables, sky } from './weather.js';
 import { buildGraph, nearestNode, findRoute, findReach, TIERS } from './route.js';
@@ -15,12 +16,15 @@ const PRESETS = [
   ['Steeper than 60 %', 'downhill AND steepest_100m_pct > 60'],
   ['Longer than 5 km', 'downhill AND length_m > 5000'],
   ['North-facing, above 2,500 m', "downhill AND facing = 'north' AND bottom_m >= 2500"],
+  ['Lit at night', 'downhill AND lit'],
+  ['Snowmaking', 'downhill AND snowmaking'],
   ['Cross-country', "list_contains(uses, 'nordic')"],
 ];
 const STATS_HEAD = {
   difficulty: ['Difficulty', 'Runs', 'km', ['Steepest', 'Median over the runs of their steepest 100 m stretch']],
   steepness: ['Gradient', ['Runs', 'Runs with a stretch this steep'], 'km', 'Share'],
   facing: ['Runs face', 'Runs', 'km', 'Share'],
+  sun: ['Sun', ['Runs', 'Runs with a stretch like this'], 'km', 'Share'],
 };
 const COMPASS = { N: 'north', NE: 'north-east', E: 'east', SE: 'south-east', S: 'south', SW: 'south-west', W: 'west', NW: 'north-west' };
 const DEFAULT_LAYERS = { lifts: true, snow: true, danger: false };
@@ -29,6 +33,7 @@ const VIEWS = ['areas', 'runs', 'route'];       // the panel shows one at a time
 const state = {
   view: 'areas', where: 'downhill', mode: 'difficulty', area: null, run: null,
   stops: [], tier: 0, picking: false, graph: false,
+  sun: null,                                   // { date, minutes }: the day and the Swiss time the sun colouring is for
   layers: { ...DEFAULT_LAYERS }, sort: { by: 'km', descending: true }, query: null,
 };
 const initial = readState();
@@ -98,6 +103,7 @@ function sync() {
     area: state.area?.id,
     where: state.where === 'downhill' ? null : state.where,
     mode: state.mode === 'difficulty' ? null : state.mode,
+    sun: state.mode === 'sun' ? `${state.sun.date}T${clock(state.sun.minutes)}` : null,
     run: state.run,
     stops: state.stops.map(place).join(';'),
     tier: state.stops.length ? TIERS[state.tier].key : null,
@@ -122,7 +128,7 @@ async function loadTables() {
 
 // ---------------------------------------------------------------- runs on the map
 const RUN_COLUMNS = `id, name, ref, described, colour, coalesce(facing, 'unknown') AS facing, faces, frost, ski_area, canton,
-  length_m, top_m, bottom_m, vertical_m, avg_slope_pct, steepest_100m_pct`;
+  length_m, top_m, bottom_m, vertical_m, avg_slope_pct, steepest_100m_pct, lit, snowmaking`;
 const filtered = () => `(${state.where}\n)`;
 
 async function drawRuns() {
@@ -133,11 +139,11 @@ async function drawRuns() {
 }
 
 let segmentsDrawnFor = null;
-/** The runs cut into stretches of one steepness class: read only when that colouring is on. */
+/** The runs cut into stretches of one steepness class: read only when a colouring that goes by stretch is on. */
 async function drawSegments() {
   if (segmentsDrawnFor === state.where) return;
   const rows = await sql(`
-    SELECT run_id, steepness, slope_pct, to_m - from_m AS length_m, ST_AsGeoJSON(geometry) AS shape
+    SELECT run_id, steepness, slope_pct, aspect_deg, to_m - from_m AS length_m, ST_AsGeoJSON(geometry) AS shape
     FROM run_segments
     WHERE run_id IN (SELECT id FROM runs WHERE ${filtered()})`);
   setData(map, 'segments', collection(rows));
@@ -158,12 +164,15 @@ async function drawStats() {
   const box = `ST_MakeEnvelope(${b.getWest()}, ${b.getSouth()}, ${b.getEast()}, ${b.getNorth()})`;
   const mode = MODES[state.mode];
   const started = performance.now();
-  const rows = state.mode === 'steepness'
+  // By stretch: its steepness class, or the class of how the sun strikes it at the chosen time.
+  const share = state.mode === 'sun' ? sunShareSql(sunAt()) : null;
+  const key = share ? SUN_STEPS.map((step) => `(${share} >= ${step})::INTEGER`).join(' + ') : 'steepness';
+  const rows = mode.bySegment
     ? await sql(`
-        SELECT steepness AS key, count(DISTINCT run_id) AS runs, sum(to_m - from_m) / 1000 AS km, NULL AS steepest
+        SELECT ${key} AS key, count(DISTINCT run_id) AS runs, sum(to_m - from_m) / 1000 AS km, NULL AS steepest
         FROM run_segments
         WHERE run_id IN (SELECT id FROM runs WHERE ${filtered()}) AND ST_Intersects(geometry, ${box})
-        GROUP BY steepness`)
+        GROUP BY 1`)
     : await sql(`
         SELECT ${state.mode === 'facing' ? "coalesce(facing, 'unknown')" : mode.property} AS key,
                count(*) AS runs, coalesce(sum(length_m), 0) / 1000 AS km, median(steepest_100m_pct) AS steepest
@@ -195,7 +204,7 @@ async function drawStats() {
   }
   table.tFoot.replaceChildren(h('tr', {},
     h('td', {}, rows.length ? 'All' : 'No runs in view'),
-    h('td', {}, rows.length && state.mode !== 'steepness' ? fmt(runs) : ''),
+    h('td', {}, rows.length && !mode.bySegment ? fmt(runs) : ''),
     h('td', {}, rows.length ? fmt(totalKm, 1) : ''),
     h('td', {})));
   return ms;
@@ -204,7 +213,7 @@ async function drawStats() {
 async function refresh() {
   try {
     const { count, ms } = await drawRuns();
-    if (state.mode === 'steepness') await drawSegments();
+    if (MODES[state.mode].bySegment) await drawSegments();
     const statsMs = await drawStats();
     fact('runs', `${fmt(count)} runs drawn in ${fmt(ms)} ms, runs in view counted in ${fmt(statsMs)} ms`);
     status('');
@@ -251,17 +260,58 @@ async function setMode(key) {
   state.mode = key;
   for (const button of $('modes').children) button.setAttribute('aria-checked', String(button.dataset.mode === key));
   drawModeNote();
+  $('sun-controls').hidden = key !== 'sun';
   try {
-    if (key === 'steepness') {
-      status('Reading the steepness of every stretch…');
+    if (MODES[key].bySegment) {
+      status('Reading the runs stretch by stretch…');
       await drawSegments();
     }
-    applyMode(map, key);
+    if (key === 'sun') state.sun ??= sunNow();
+    applyMode(map, key, key === 'sun' ? drawSun() : null);
     const ms = await drawStats();
     fact('runs', `runs in view counted by ${MODES[key].label.toLowerCase()} in ${fmt(ms)} ms`);
     status('');
   } catch (error) {
     status(firstLine(error), true);
+  }
+  sync();
+}
+
+// ---------------------------------------------------------------- the sun
+const compass = (degrees) => Object.values(COMPASS)[Math.round(degrees / 45) % 8];
+/** Where the sun stands at the chosen time, seen from the middle of the map. */
+function sunAt() {
+  const centre = map.getCenter();
+  return sunPosition(swissInstant(state.sun.date, state.sun.minutes), centre.lat, centre.lng);
+}
+/** Today at the time it is in Switzerland, to the quarter of an hour. In the dark: the middle of the day. */
+function sunNow() {
+  const now = swissClock(), centre = map.getCenter();
+  const day = daylight(now.date, centre.lat, centre.lng);
+  const minutes = Math.round(now.minutes / 15) * 15;
+  const dark = day && (minutes < day.rise || minutes > day.set);
+  return { date: now.date, minutes: dark ? Math.round((day.rise + day.set) / 30) * 15 : minutes };
+}
+/** The day, the slider from sunrise to sunset, and the line that says where the sun stands. */
+function drawSun() {
+  const centre = map.getCenter();
+  const day = daylight(state.sun.date, centre.lat, centre.lng) ?? { rise: 0, set: 1425 };
+  state.sun.minutes = Math.max(day.rise, Math.min(state.sun.minutes, day.set));
+  const slider = $('sun-time');
+  slider.min = day.rise; slider.max = day.set; slider.value = state.sun.minutes;
+  $('sun-date').value = state.sun.date;
+  const sun = sunAt();
+  $('sun-said').textContent = `${clock(state.sun.minutes)}: the sun stands ${fmt(sun.elevation)}° above the horizon, in the ${compass(sun.azimuth)}.`;
+  return sun;
+}
+/** Moves the sun colouring to another day or time of day (minutes of the Swiss day). */
+async function setSun({ date = state.sun?.date, minutes = state.sun?.minutes } = {}) {
+  const fallback = sunNow();
+  state.sun = { date: date ?? fallback.date, minutes: Math.round((minutes ?? fallback.minutes) / 15) * 15 };
+  const sun = drawSun();
+  if (state.mode === 'sun') {
+    paintSun(map, sun);
+    await drawStats().catch((error) => status(firstLine(error), true));
   }
   sync();
 }
@@ -286,6 +336,7 @@ async function showRun(p) {
     ['Gradient', p.avg_slope_pct == null ? null : `${fmt(p.avg_slope_pct)} % on average, ${fmt(p.steepest_100m_pct)} % over the steepest 100 m`],
     ['Faces', COMPASS[p.faces] ?? null],
     ['Air', frost ?? null],
+    ['Also', [p.lit && 'lit at night', p.snowmaking && 'snowmaking'].filter(Boolean).join(', ') || null],
   ];
   $('run-facts').replaceChildren(...facts.filter(([, value]) => value)
     .flatMap(([term, value]) => [h('dt', {}, term), h('dd', {}, value)]));
@@ -341,7 +392,7 @@ const SORTS = { name: 'a.name', km: 'a.downhill_km', snow_next_cm: 'w.snow_next_
 async function drawAreas() {
   const { by, descending } = state.sort;
   const rows = await sql(`
-    SELECT a.id, a.name, a.canton, a.lon, a.lat, a.downhill_km AS km, a.snow_depth_cm, w.snow_next_cm
+    SELECT a.id, a.name, a.canton, a.also_in, a.lon, a.lat, a.downhill_km AS km, a.snow_depth_cm, w.snow_next_cm
     FROM ski_areas a
     LEFT JOIN area_weather w ON w.ski_area_id = a.id
     WHERE a.downhill_km >= 10 AND a.name IS NOT NULL
@@ -356,7 +407,7 @@ async function drawAreas() {
     const point = () => hover([mark('ring', [r.lon, r.lat])]);     // where it is, on the map
     return h('tr', { tabindex: 0, onclick: open, onkeydown: (event) => { if (event.key === 'Enter') open(); },
                      onmouseenter: point, onmouseleave: () => hover(), onfocus: point, onblur: () => hover() },
-      h('td', { title: r.name }, r.name, ' ', h('small', {}, r.canton ?? '')),
+      h('td', { title: r.name }, r.name, ' ', h('small', {}, [r.canton, r.also_in].filter(Boolean).join(' · '))),
       h('td', {}, fmt(r.km)),
       h('td', {}, cm(r.snow_next_cm)),
       h('td', {}, cm(r.snow_depth_cm)));
@@ -378,7 +429,7 @@ const range = (lo, hi) => lo == null ? '–' : `${fmt(lo)} to ${fmt(hi)}`.replac
 
 async function selectArea(id, { fly = true } = {}) {
   const [area] = await sql(`
-    SELECT a.id, a.name, a.canton, a.lon, a.lat, a.top_m, a.bottom_m, a.lifts, a.downhill_km,
+    SELECT a.id, a.name, a.canton, a.also_in, a.downhill_km_swiss, a.lon, a.lat, a.top_m, a.bottom_m, a.lifts, a.downhill_km,
            a.blue_km, a.red_km, a.black_km, a.yellow_km, a.website,
            a.snow_station, a.snow_station_m, a.snow_station_km, a.snow_depth_cm, a.new_snow_cm,
            strftime(a.snow_measured_on, '%-d %B') AS snow_on,
@@ -395,7 +446,8 @@ async function selectArea(id, { fly = true } = {}) {
   $('area-card').hidden = false;
   showView('areas');
   $('view-areas').scrollTop = 0;
-  $('area-name').textContent = area.canton ? `${area.name} (${area.canton})` : area.name;
+  const where = [area.canton, area.also_in].filter(Boolean).join(', ');      // its canton, and the country across the border
+  $('area-name').textContent = where ? `${area.name} (${where})` : area.name;
   if (fly) map.flyTo({ center: [area.lon, area.lat], zoom: 12.3, pitch: 55 });
   sync();
 
@@ -404,7 +456,8 @@ async function selectArea(id, { fly = true } = {}) {
   pisteBar($('area-bar'), pistes);
 
   const facts = [
-    ['Runs', `${fmt(area.downhill_km)} km downhill: ${pistes.map(([colour, km]) => `${fmt(km)} ${colour}`).join(', ')}`],
+    ['Runs', `${fmt(area.downhill_km)} km downhill: ${pistes.map(([colour, km]) => `${fmt(km)} ${colour}`).join(', ')}`
+      + (area.also_in ? `; ${fmt(area.downhill_km_swiss)} km of them in Switzerland` : '')],
     ['Lifts', area.lifts ? `${fmt(area.lifts)}, between ${fmt(area.bottom_m)} m and ${fmt(area.top_m)} m` : null],
     ['Snow depth', area.snow_depth_cm == null
       ? 'No SLF station within 15 km'
@@ -518,6 +571,7 @@ function drawAddStop() {
     : ['Add a start', 'Add an end'][count] ?? 'Add another stop';
   button.classList.toggle('active', state.picking);
   button.hidden = count >= MAX_STOPS;
+  $('from-here').hidden = count > 0 || !('geolocation' in navigator);
 }
 
 /** While picking, a click on the map adds a stop. */
@@ -549,11 +603,11 @@ function drawStops() {
 }
 
 /** Puts stop `index` at the place nearest to a point. An index one past the last stop adds one. */
-async function placeStop(index, lon, lat, { fit = false } = {}) {
+async function placeStop(index, lon, lat, { fit = false, far = 'No lift or run within 400 m of that point.' } = {}) {
   showView('route');
   const node = await nearestNode(lon, lat);
   if (!node) {
-    $('route-result').textContent = 'No lift or run within 400 m of that point.';
+    $('route-result').textContent = far;
     drawStops();                           // a dragged pin goes back to where it was
     return;
   }
@@ -563,6 +617,23 @@ async function placeStop(index, lon, lat, { fit = false } = {}) {
   await updateRoute({ fit });
 }
 const addStop = (lon, lat, options) => placeStop(state.stops.length, lon, lat, options);
+
+/** The start at the lift or run nearest to the device. The position goes no further than this tab. */
+function startFromHere() {
+  const result = $('route-result');
+  result.textContent = 'Asking your device where you are…';
+  navigator.geolocation.getCurrentPosition(async ({ coords }) => {
+    result.textContent = '';
+    await setPicking(true);                                // the next click on the map sets the end
+    await placeStop(0, coords.longitude, coords.latitude, { far: 'You are not within 400 m of a lift or a run on this map.' });
+    const [start] = state.stops;
+    if (start) map.easeTo({ center: [start.lon, start.lat], zoom: Math.max(map.getZoom(), 13) });
+  }, (error) => {
+    result.textContent = error.code === 1                  // PERMISSION_DENIED
+      ? 'This page may not see where you are. Allow it in the browser to start from there.'
+      : 'Your device could not tell where it is.';
+  }, { enableHighAccuracy: true, timeout: 15_000, maximumAge: 10_000 });
+}
 
 function removeStop(index) {
   state.stops.splice(index, 1);
@@ -593,11 +664,56 @@ const legItem = (leg) => {
     : null;
   const point = () => hover(leg.shapes.filter(Boolean).map((shape) => ({ type: 'Feature', geometry: JSON.parse(shape), properties: { kind: 'leg' } })));
   return h('li', { tabindex: 0, onmouseenter: point, onmouseleave: () => hover(), onfocus: point, onblur: () => hover() },
-    key, title, ' ', h('small', {}, detail));
+    key, title, ' ', h('small', {}, `${detail}, ${spell(leg.seconds)}`));
 };
 const isRun = (leg) => leg.kind === 'run';
 const isLift = (leg) => leg.kind === 'lift' || leg.kind === 'ride down';
 const length = (legs, keep = () => true) => legs.filter(keep).reduce((sum, leg) => sum + leg.length_m, 0);
+const seconds = (legs) => legs.reduce((sum, leg) => sum + leg.seconds, 0);
+/** A rough time in words: "25 min", "1 h 05". */
+const spell = (s) => {
+  const minutes = Math.max(1, Math.round(s / 60));
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')}`;
+};
+
+let routed = null;        // the route on the map, { stops, parts }, for the GPX file
+const xml = (text) => String(text).replace(/[<>&"']/g, (c) => `&#${c.charCodeAt(0)};`);
+/**
+ * The route on the map as GPX: a waypoint per stop and a track per part, for a watch or a
+ * map app. It carries no heights; the app that reads it has its own.
+ */
+function gpx() {
+  if (!routed) return null;
+  const { stops, parts } = routed;
+  const at = ([lon, lat]) => `lat="${lat.toFixed(6)}" lon="${lon.toFixed(6)}"`;
+  const tracks = parts.map((part, i) => {
+    if (!part.found) return null;
+    const points = [];
+    for (const hop of part.hops) {
+      const line = hop.shape ? JSON.parse(hop.shape) : null;
+      for (const point of line?.type === 'LineString' ? line.coordinates : []) {
+        const last = points.at(-1);
+        if (!last || last[0] !== point[0] || last[1] !== point[1]) points.push(point);   // hops share their ends
+      }
+    }
+    return [`  <trk><name>${xml(`${stops[i].label} to ${stops[i + 1].label}`)}</name><trkseg>`,
+      ...points.map((point) => `    <trkpt ${at(point)}/>`), '  </trkseg></trk>'].join('\n');
+  });
+  return ['<?xml version="1.0" encoding="UTF-8"?>',
+    '<gpx version="1.1" creator="Swiss ski runs" xmlns="http://www.topografix.com/GPX/1/1">',
+    `  <metadata><name>${xml(`${stops[0].label} to ${stops.at(-1).label}`)}</name></metadata>`,
+    ...stops.map((stop) => `  <wpt ${at([stop.lon, stop.lat])}><name>${xml(stop.label)}</name></wpt>`),
+    ...tracks.filter(Boolean), '</gpx>', ''].join('\n');
+}
+function downloadGpx() {
+  const text = gpx();
+  if (!text) return;
+  const link = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'application/gpx+xml' })), download: 'ski-route.gpx' });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+}
 const counted = (n, one, many = `${one}s`) => `${fmt(n)} ${n === 1 ? one : many}`;
 
 /** With one stop: what can be reached from it. With more: the route through them, part by part. */
@@ -607,6 +723,9 @@ async function updateRoute({ fit = false } = {}) {
   sync();
   steps.replaceChildren();
   pisteBar($('route-bar'), []);
+  routed = null;
+  $('route-note').hidden = true;
+  $('route-gpx').hidden = true;
   hover();
   setData(map, 'route'); setData(map, 'reach');
   if (!stops.length) { result.textContent = ''; return null; }
@@ -632,6 +751,8 @@ async function updateRoute({ fit = false } = {}) {
     const found = parts.filter((part) => part.found);
     const shapes = collection(found.flatMap((part) => part.hops));
     setData(map, 'route', shapes);
+    if (found.length) routed = { stops: [...stops], parts };
+    $('route-note').hidden = $('route-gpx').hidden = !found.length;
 
     // Each part is as easy as it can be: one hard part does not make the others harder.
     const remark = (part) => {
@@ -654,7 +775,7 @@ async function updateRoute({ fit = false } = {}) {
       several && missing ? `${count(missing, 'no way')}.` : null,
       several && harder ? `${count(harder, `no way on ${tier.label}`)} and takes harder runs.` : null,
       found.length
-        ? `${metres(length(all))}${several ? ' in all' : ''}: ${metres(length(all, isRun))} on skis, ${counted(all.filter(isLift).length, 'lift')}.`
+        ? `${metres(length(all))}${several ? ' in all' : ''}, about ${spell(seconds(all))}: ${metres(length(all, isRun))} on skis, ${counted(all.filter(isLift).length, 'lift')}.`
         : null].filter(Boolean).join(' ');
     // The skiing by piste colour, as one bar.
     pisteBar($('route-bar'), ['green', 'blue', 'red', 'black', 'yellow', 'unknown']
@@ -666,7 +787,8 @@ async function updateRoute({ fit = false } = {}) {
     steps.replaceChildren(...parts.map((part, i) => {
       const title = several ? `${stops[i].label} to ${stops[i + 1].label}` : 'Steps';
       if (!part.found) return several ? h('div', { class: 'part' }, h('b', {}, title), h('small', {}, remark(part))) : null;
-      const about = [several ? metres(length(part.legs)) : null, counted(part.legs.length, 'step'), several ? remark(part) : null];
+      const about = [several ? `${metres(length(part.legs))}, about ${spell(seconds(part.legs))}` : null,
+        counted(part.legs.length, 'step'), several ? remark(part) : null];
       return h('details', { class: 'part', open },
         h('summary', {}, h('b', {}, title), h('small', {}, about.filter(Boolean).join(' · '))),
         h('ol', {}, ...part.legs.map(legItem)));
@@ -790,10 +912,15 @@ function describe(hit, point) {
   switch (hit.layer.id) {
     case 'run-hit': {
       const about = [metres(p.length_m)];
-      if (state.mode === 'steepness') {
+      if (MODES[state.mode].bySegment) {
         const around = [[point.x - 8, point.y - 8], [point.x + 8, point.y + 8]];
-        const stretch = map.queryRenderedFeatures(around, { layers: ['segments'] }).find((f) => f.properties.run_id === p.id);
-        if (stretch) about.unshift(`${fmt(stretch.properties.slope_pct)} % over ${metres(stretch.properties.length_m)} here`);
+        const stretch = map.queryRenderedFeatures(around, { layers: ['segments'] }).find((f) => f.properties.run_id === p.id)?.properties;
+        if (stretch && state.mode === 'sun') {
+          const struck = classOf('sun', sunClass(sunShare(sunAt(), stretch.slope_pct, stretch.aspect_deg)));
+          about.unshift(`${struck.label.toLowerCase()} here at ${clock(state.sun.minutes)}`);
+        } else if (stretch) {
+          about.unshift(`${fmt(stretch.slope_pct)} % over ${metres(stretch.length_m)} here`);
+        }
       } else if (state.mode === 'facing') {
         about.unshift(COMPASS[p.faces] ? `faces ${COMPASS[p.faces]}` : 'too short to tell which way it faces');
       } else {
@@ -842,6 +969,8 @@ function wire() {
   for (const [i, tier] of TIERS.entries()) $('tier').append(h('option', { value: i }, tier.label));
   $('tier').addEventListener('change', (event) => { state.tier = Number(event.target.value); updateRoute(); });
   $('add-stop').addEventListener('click', () => setPicking(!state.picking));
+  $('from-here').addEventListener('click', startFromHere);
+  $('route-gpx').addEventListener('click', downloadGpx);
   $('route-clear').addEventListener('click', clearRoute);
   drawAddStop();
 
@@ -886,7 +1015,23 @@ function wire() {
   });
 
   const count = debounce(() => drawStats().catch((error) => status(firstLine(error), true)), 120);
-  map.on('moveend', count);
+  map.on('moveend', () => {
+    if (state.mode === 'sun') paintSun(map, drawSun());     // the sun stands a little differently over another valley
+    count();
+  });
+
+  // The sun colouring: another day, another time. The map follows the slider at once, the numbers a moment later.
+  const settle = debounce(sync, 300);
+  $('sun-time').addEventListener('input', (event) => {
+    state.sun.minutes = Number(event.target.value);
+    paintSun(map, drawSun());
+    count();
+    settle();
+  });
+  $('sun-date').addEventListener('change', (event) => {
+    if (!Number.isNaN(Date.parse(event.target.value))) setSun({ date: event.target.value }); else drawSun();
+  });
+  $('sun-now').addEventListener('click', () => setSun(sunNow()));
 
   const tip = $('tip');
   const showTip = (hit, point) => {
@@ -942,6 +1087,8 @@ async function restore() {
     }
   }
   if (initial.where) await applyWhere(initial.where);
+  const sunGiven = /^(\d{4}-\d\d-\d\d)T(\d\d):(\d\d)$/.exec(initial.sun ?? '');
+  if (sunGiven && !Number.isNaN(Date.parse(sunGiven[1]))) state.sun = { date: sunGiven[1], minutes: Number(sunGiven[2]) * 60 + Number(sunGiven[3]) };
   if (initial.mode && initial.mode !== state.mode) await setMode(initial.mode);
   if (initial.area) await selectArea(initial.area, { fly: !cameraGiven });
   if (initial.run) await showRunById(initial.run, { fit: !cameraGiven && !initial.area });
@@ -971,7 +1118,7 @@ async function restoreRoute() {
 }
 
 // For the browser's console and for scripts/smoke.mjs: `await skiApp.sql('FROM runs LIMIT 5')`.
-const api = { map, sql, state, showView, showRun, showRunById, closeRun, selectArea, closeArea, setMode, applyWhere, addStop, placeStop, removeStop, updateRoute, clearRoute, search, sqlConsole };
+const api = { map, sql, state, showView, showRun, showRunById, closeRun, selectArea, closeArea, setMode, setSun, applyWhere, addStop, placeStop, removeStop, updateRoute, clearRoute, startFromHere, gpx, search, sqlConsole };
 
 try {
   wire();

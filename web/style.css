@@ -126,13 +126,19 @@ summary { cursor: pointer; }
 #stops li span { flex: 1; min-width: 0; }
 #stops li button { border: 0; background: none; padding: 0 6px; font-size: 16px; line-height: 1; color: var(--text-secondary); }
 #stops li button:hover { color: var(--text-primary); }
-#add-stop { width: 100%; margin-top: 4px; }
+#add-stop, #from-here { width: 100%; margin-top: 4px; }
+#from-here { padding: 5px 8px; background: var(--surface-1); }
 .end { display: flex; gap: 8px; align-items: center; text-align: left; white-space: normal; padding: 5px 8px; background: var(--surface-1); }
 .end b, #stops b, .pin { display: inline-grid; place-items: center; width: 20px; height: 20px; flex: none; border-radius: 50%; background: var(--accent); color: #ffffff; font-size: 12px; font-weight: 700; }
 .end.active { border-color: var(--accent); box-shadow: 0 0 0 2px rgb(106 76 226 / .25); }
 .pin { width: 24px; height: 24px; border: 2px solid #ffffff; box-shadow: 0 1px 4px rgb(0 0 0 / .4); cursor: grab; }
 #route-result { font-size: 13px; margin-top: 10px; }
-#route-clear { margin-top: 12px; }
+#route-actions { display: flex; gap: 8px; margin-top: 12px; }
+/* The day and the time of the sun colouring. */
+.row { display: flex; gap: 6px; }
+#sun-date { flex: 1; min-width: 0; padding: 4px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); }
+#sun-time { width: 100%; margin: 8px 0 2px; accent-color: #d9650f; }
+#sun-said { font-size: 13px; color: var(--text-primary); }
 /* One part of the route, from one stop to the next: a line that opens into its steps. */
 .part { margin-top: 10px; font-size: 13px; }
 .part b { font-weight: 600; }
@@ -208,7 +214,8 @@ summary { cursor: pointer; }
 
 /* ---- Fingers: bigger things to hit, and text fields that iOS does not zoom into. */
 @media (pointer: coarse) {
-  input[type=search], select, textarea { font-size: 16px; }
+  input[type=search], input[type=date], select, textarea { font-size: 16px; }
+  #sun-time { margin: 14px 0 8px; }
   button { min-height: 34px; }
   #tabs button { padding: 9px 12px; }
   .segmented button { padding: 9px 4px; }

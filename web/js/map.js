@@ -1,5 +1,6 @@
 // The map: basemap, terrain, and one layer per thing the page draws.
 /* global maplibregl */
+import { sunShareExpression, SUN_STEPS } from './sun.js';
 
 const css = getComputedStyle(document.querySelector('.viz-root'));
 export const ink = (name) => css.getPropertyValue(`--piste-${name}`).trim();
@@ -15,6 +16,7 @@ export const TOUCH = matchMedia('(pointer: coarse)').matches;
  * never repaints the rest. The sets were checked with the dataviz validator:
  *   steepness  one hue, light to dark (ordinal)
  *   facing     four hues, every pair apart for colour-blind and normal vision
+ *   sun        one hue, light to dark, for how squarely the sun strikes (ordinal); shade is a muted slate
  */
 export const MODES = {
   difficulty: {
@@ -53,6 +55,18 @@ export const MODES = {
     note: 'The direction a run descends in, from its top to its bottom. North-facing runs keep their snow '
         + 'longest; south-facing ones get the sun.',
   },
+  sun: {
+    label: 'Sun', property: 'sun', fallback: '#8a8a8a', bySegment: true,
+    classes: [      // by how squarely the sun strikes the stretch, see sun.js
+      { key: 0, label: 'Shade',       colour: '#5f7391' },
+      { key: 1, label: 'Grazing sun', colour: '#f09a3e' },
+      { key: 2, label: 'Sun',         colour: '#d9650f' },
+      { key: 3, label: 'Full sun',    colour: '#9c3d08' },
+    ],
+    note: 'How the sun strikes each stretch at that time, from its gradient and the direction it descends in. '
+        + 'A stretch that faces away from the sun lies in its own shade. Not counted: the shadow of the mountain '
+        + 'across the valley, which in midwinter reaches far, and clouds.',
+  },
 };
 
 /** EAWS danger levels and their colours, as on every European avalanche bulletin. */
@@ -85,6 +99,8 @@ export function createMap() {
     ] },
   });
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }));
+  // "Where am I": a dot that follows the device. The position stays in the browser.
+  map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true }));
   // On a small map the opened credits would cover a good part of it: they start folded behind the ⓘ.
   if (NARROW.matches) {
     map.once('load', () => {
@@ -109,7 +125,9 @@ export function addLayers(map) {
   for (const id of ['danger', 'lifts', 'segments', 'reach', 'route', 'stations', 'snow', 'query', 'hover']) {
     map.addSource(id, { type: 'geojson', data: EMPTY });
   }
-  map.addSource('runs', { type: 'geojson', data: EMPTY, promoteId: 'id', attribution: credit });
+  // No promoteId: MapLibre reads a feature id that starts with digits as a number, and a run's id
+  // (a hash) that starts with twenty of them does not fit the tile, which then fails as a whole.
+  map.addSource('runs', { type: 'geojson', data: EMPTY, attribution: credit });
 
   // Under the first label layer, so that place names stay readable.
   const before = map.getStyle().layers.find((l) => l.type === 'symbol')?.id;
@@ -176,8 +194,15 @@ export function setVisible(map, layers, visible) {
   for (const id of [].concat(layers)) map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
 }
 
-/** Switches the runs to another colouring. */
-export function applyMode(map, key) {
+/** The stretches coloured by how the sun strikes them: `sun` is its azimuth and elevation in degrees. */
+export function paintSun(map, sun) {
+  const [shade, ...lit] = MODES.sun.classes.map((c) => c.colour);
+  map.setPaintProperty('segments', 'line-color', sun.elevation <= 0 ? shade
+    : ['step', sunShareExpression(sun), shade, ...SUN_STEPS.flatMap((step, i) => [step, lit[i]])]);
+}
+
+/** Switches the runs to another colouring. The sun colouring needs to know where the sun stands. */
+export function applyMode(map, key, sun) {
   const mode = MODES[key];
   const whole = !mode.bySegment;                 // one colour per run, or per stretch of it
   setVisible(map, 'segments', !whole);
@@ -186,6 +211,10 @@ export function applyMode(map, key) {
   if (whole) {
     map.setPaintProperty('runs', 'line-color', colourBy(mode));
     map.setFilter('runs', key === 'difficulty' ? ['all', isLine, ['!', isDashed]] : isLine);
+  } else if (key === 'sun') {
+    paintSun(map, sun);
+  } else {
+    map.setPaintProperty('segments', 'line-color', colourBy(mode));
   }
   map.setPaintProperty('run-areas', 'fill-color', whole ? colourBy(mode) : '#8a8a8a');
 }

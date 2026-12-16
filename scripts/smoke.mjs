@@ -1,6 +1,8 @@
 // Opens the page in headless Chrome and walks through what it offers: the three tabs of
-// the panel, the area table and an area's forecast, the colourings, a run's profile, routes,
-// what the panel points at on the map, the search, the SQL console and a shared address.
+// the panel, the area table and an area's forecast, the colourings (the sun by the hour among
+// them), a run's profile, routes with their times and their GPX file, a route across the
+// border, the device's location, what the panel points at on the map, the search, the SQL
+// console and a shared address.
 // Prints what it saw and saves screenshots.
 //   node scripts/smoke.mjs [screenshot folder]
 // It asks Open-Meteo and SLF for today's weather, as the page does.
@@ -74,6 +76,8 @@ try {
   const areaRows = await rows(page, '#areas tbody tr');
   print('Ski areas table, first rows', areaRows.slice(0, 4));
   expect(areaRows.length > 90, 'area table filled');
+  const portes = areaRows.find((row) => row.startsWith('Les Portes du Soleil')) ?? '';
+  expect(/VS · FR/.test(portes) && Number(portes.match(/FR (\d+)/)?.[1]) > 400, 'an area that crosses the border is listed whole, with the country across it');
   expect(start.tables.find((t) => t.table_name === 'area_weather')?.rows > 90, 'forecast loaded');
   expect(start.tables.find((t) => t.table_name === 'avalanche')?.rows > 100, 'bulletin loaded');
   await page.waitForTimeout(3000);
@@ -109,9 +113,11 @@ try {
     return area;
   });
   await page.waitForTimeout(9000);
+  const areaFacts = await rows(page, '#area-facts dd');
+  expect(/\d+ km of them in Switzerland/.test(areaFacts[0]) && (await text(page, '#area-name')).endsWith('(VS, IT)'), 'the area card says how much of a border area is Swiss');
   print('Area card', {
     area: zermatt.name,
-    facts: await rows(page, '#area-facts dd'),
+    facts: areaFacts,
     forecastDays: await rows(page, '#forecast tbody tr'),
     chart: await page.locator('#frost-chart svg').count(),
     hours: await page.locator('#frost-table tbody tr').count(),
@@ -125,14 +131,43 @@ try {
 
   // ---- the colourings, on the Runs tab
   await page.click('#tab-runs');
-  for (const mode of ['steepness', 'facing', 'difficulty']) {
+  for (const mode of ['steepness', 'facing', 'sun', 'difficulty']) {
     await page.click(`#modes button[data-mode=${mode}]`);
     await page.waitForTimeout(mode === 'steepness' ? 5000 : 2500);
+    if (mode === 'sun') {
+      // The shortest day, in the morning and at midday. DuckDB's sum and the page's own must agree stretch by stretch.
+      const sun = await page.evaluate(async () => {
+        const maths = await import('./js/sun.js');
+        const read = () => ({ said: document.getElementById('sun-said').textContent, slider: document.getElementById('sun-time').value,
+          table: [...document.querySelectorAll('#stats tbody tr')].map((tr) => tr.innerText.replace(/\s+/g, ' ').trim()),
+          paint: JSON.stringify(skiApp.map.getPaintProperty('segments', 'line-color')).slice(0, 7) });
+        await skiApp.setSun({ date: '2026-12-21', minutes: 9 * 60 });
+        const morning = read();
+        await skiApp.setSun({ minutes: 12 * 60 + 30 });
+        const midday = read();
+        const centre = skiApp.map.getCenter();
+        const at = maths.sunPosition(maths.swissInstant('2026-12-21', 12 * 60 + 30), centre.lat, centre.lng);
+        const stretches = await skiApp.sql(`SELECT slope_pct, aspect_deg, ${maths.sunShareSql(at)} AS share FROM run_segments USING SAMPLE 3000 ROWS`);
+        const apart = Math.max(...stretches.map((s) => Math.abs(s.share - maths.sunShare(at, s.slope_pct, s.aspect_deg))));
+        return { morning, midday, apart, compared: stretches.length, address: decodeURIComponent(location.hash).match(/sun=[^&]*/)?.[0] };
+      });
+      await page.focus('#sun-time');
+      await page.keyboard.press('ArrowRight');
+      await page.waitForTimeout(800);
+      const stepped = await content(page, '#sun-said');
+      print('Sun on the shortest day', { ...sun, afterOneStepOfTheSlider: stepped });
+      expect(/^09:00: the sun stands \d+° above the horizon, in the south-east\.$/.test(sun.morning.said), 'the sun in the morning stands low in the south-east');
+      expect(/^12:30: the sun stands 2\d° above the horizon, in the south\.$/.test(sun.midday.said), 'the sun at midday stands in the south');
+      expect(sun.morning.table.join() !== sun.midday.table.join() && sun.midday.paint === '["step"', 'the colours and the numbers follow the time of day');
+      expect(sun.compared === 3000 && sun.apart < 1e-9, 'DuckDB and the page agree on how the sun strikes a stretch');
+      expect(sun.address === 'sun=2026-12-21T12:30' && stepped.startsWith('12:45'), 'the time is in the address, and the slider moves it');
+    }
     print(`Runs in view by ${mode}`, await rows(page, '#stats tbody tr, #stats tfoot tr'));
     expect(await page.locator('#stats tbody tr').count() >= 2, `${mode}: classes in view`);
+    expect(await page.locator('#sun-controls').isVisible() === (mode === 'sun'), `${mode}: the day and the time show for the sun only`);
     if (mode !== 'difficulty') await shot(page, `5-colour-by-${mode}`);
   }
-  expect(await page.locator('#modes button').count() === 3, 'three colourings');
+  expect(await page.locator('#modes button').count() === 4, 'four colourings');
 
   // ---- one run: opening it switches to the Runs tab, and the chart points along the run
   await page.click('#tab-areas');
@@ -198,6 +233,20 @@ try {
   expect(leg.length >= 1 && leg.every((kind) => kind === 'leg'), 'a step points at its stretch on the map');
   expect((await page.locator('.pin').count()) === 3, 'one pin per stop');
   expect(!/DuckPGQ|ms\b/.test(await text(page, '#route-result')), 'no engine talk in the route');
+  const took = /(\d+ min|\d+ h \d\d)$/;
+  expect(/, about (\d+ min|\d+ h \d\d): /.test(await text(page, '#route-result')) && partLines.every((line) => line.includes(', about '))
+    && steps.every((step) => took.test(step)) && await page.locator('#route-note').isVisible(), 'the route, its parts and its steps say how long they take');
+  // the GPX file: a waypoint per stop, a track per part
+  const gpx = await page.evaluate(() => {
+    const file = skiApp.gpx(), doc = new DOMParser().parseFromString(file, 'application/xml');
+    const count = (tag) => doc.getElementsByTagName(tag).length;
+    return { wellFormed: !count('parsererror'), waypoints: count('wpt'), tracks: count('trk'), points: count('trkpt'), bytes: file.length,
+      names: [...doc.getElementsByTagName('name')].map((n) => n.textContent) };
+  });
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#route-gpx')]);
+  print('GPX', { ...gpx, downloaded: download.suggestedFilename() });
+  expect(gpx.wellFormed && gpx.waypoints === 3 && gpx.tracks === 2 && gpx.points > 200, 'the route as GPX: a waypoint per stop, a track per part');
+  expect(download.suggestedFilename() === 'ski-route.gpx', 'the button downloads the GPX file');
   await page.hover('#search');
   const address = await page.evaluate(() => location.href);
 
@@ -225,6 +274,54 @@ try {
   expect(trainSteps.some((step) => step.includes('Train')) && !(await text(page, '#route-result')).includes('no way'), 'the train to Wengen counts as a lift');
   expect(await page.locator('#route-steps details[open]').count() === 1, 'a short route shows its steps straight away');
   await shot(page, '9-train');
+
+  // ---- across the border: from Zermatt down to Breuil-Cervinia in Italy
+  const border = await page.evaluate(async () => {
+    const [village] = await skiApp.sql("SELECT lon, lat FROM node WHERE label = 'Matterhorn Express 1 (bottom station)'");
+    const [cervinia] = await skiApp.sql(`SELECT lon, lat, label FROM node WHERE label LIKE '%(bottom station)'
+                                          ORDER BY (lon - 7.6310) ** 2 + (lat - 45.9340) ** 2 LIMIT 1`);
+    skiApp.clearRoute();
+    await skiApp.addStop(village.lon, village.lat);
+    await skiApp.addStop(cervinia.lon, cervinia.lat, { fit: true });
+    const route = await skiApp.updateRoute();
+    const runs = route.parts[0].found ? route.parts[0].legs.filter((leg) => leg.kind === 'run').map((leg) => `'${leg.feature_id}'`) : [];
+    const [italian] = await skiApp.sql(`SELECT count(*) AS n FROM runs WHERE country = 'IT' AND id IN (${runs.join() || "''"})`);
+    return { to: cervinia.label, found: route.parts[0].found, italianRuns: Number(italian.n), result: document.getElementById('route-result').textContent };
+  });
+  await page.waitForTimeout(4000);
+  print('Across the border', border);
+  expect(border.found && border.italianRuns >= 1, 'a route crosses the border into Italy');
+  await shot(page, '9b-across-the-border');
+
+  // ---- where am I: a route that starts there, and the dot on the map
+  const context = page.context();
+  await context.grantPermissions(['geolocation']);
+  const station = await page.evaluate(async () => (await skiApp.sql("SELECT lon, lat FROM node WHERE label = 'Matterhorn Express 1 (bottom station)'"))[0]);
+  await context.setGeolocation({ latitude: 47.3779, longitude: 8.5403 });              // Zurich main station: no piste for miles
+  await page.evaluate(() => skiApp.clearRoute());
+  await page.click('#tab-areas');
+  await page.click('#tab-route');
+  const offered = await page.locator('#from-here').isVisible();
+  await page.click('#from-here');
+  await page.waitForFunction(() => /not within|could not|may not/.test(document.getElementById('route-result').textContent), null, { timeout: 30_000 });
+  const far = await text(page, '#route-result');
+  await context.setGeolocation({ latitude: station.lat + 0.0004, longitude: station.lon });   // some 45 m from the valley station in Zermatt
+  await page.waitForTimeout(11_000);                                                    // the page accepts a position up to 10 s old
+  await page.click('#from-here');
+  await page.waitForFunction(() => skiApp.state.stops.length === 1, null, { timeout: 30_000 });
+  await page.waitForTimeout(3500);
+  const here = await page.evaluate(() => ({ start: skiApp.state.stops[0].label, picking: skiApp.state.picking,
+    button: document.getElementById('add-stop').textContent.trim(), offeredStill: !document.getElementById('from-here').hidden,
+    zoom: +skiApp.map.getZoom().toFixed(1) }));
+  await page.click('.maplibregl-ctrl-geolocate');
+  await page.waitForTimeout(4000);
+  const dot = await page.locator('.maplibregl-user-location-dot').count();
+  await shot(page, '9c-where-am-i');
+  await page.click('.maplibregl-ctrl-geolocate');                                       // and off again
+  print('Where am I', { offered, far, ...here, dotOnTheMap: dot });
+  expect(offered && far.includes('not within 400 m'), 'far from any run, the page says so');
+  expect(here.start.includes('Matterhorn Express 1') && here.picking && here.button.includes('the end') && !here.offeredStill, 'a route starts at the lift nearest to the device, and the next click sets its end');
+  expect(dot === 1, 'the map shows where the device is');
 
   // ---- what blue runs reach from the village
   await page.evaluate(async () => {
@@ -281,6 +378,20 @@ try {
   expect(chips.where.includes("colour = 'black'") && chips.pressed.join() === 'Black runs', 'a chip filters the runs and shows as pressed');
   expect(guard.custom.join() === 'Custom filter', 'a condition that is no chip gets one of its own');
   expect(guard.runsLeft > 13000 && guard.where === 'downhill' && !guard.statusShown, 'a second statement in the filter is refused, and the error goes away');
+  // runs lit at night: the chip, and the line on such a run's card
+  await page.click('#presets button:has-text("Lit at night")');
+  await page.waitForTimeout(800);
+  const lit = await page.evaluate(async () => {
+    const [r] = await skiApp.sql('SELECT id FROM runs WHERE downhill AND lit ORDER BY snowmaking DESC NULLS LAST, length_m DESC LIMIT 1');
+    await skiApp.showRunById(r.id, { fit: false });
+    const out = { where: skiApp.state.where, drawn: (await skiApp.map.getSource('runs').getData()).features.length,
+      also: [...document.querySelectorAll('#run-facts dt')].find((dt) => dt.textContent === 'Also')?.nextElementSibling.textContent,
+      chips: document.querySelectorAll('#presets button').length };
+    await skiApp.applyWhere('downhill');
+    return out;
+  });
+  print('Lit at night', lit);
+  expect(lit.where === 'downhill AND lit' && lit.drawn > 100 && lit.drawn < 2000 && /lit at night/.test(lit.also ?? ''), 'the chip shows the runs lit at night, and a run says so');
 
   // ---- SQL console: every example
   await page.click('#console-toggle');

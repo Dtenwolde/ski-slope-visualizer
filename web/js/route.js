@@ -55,6 +55,7 @@ function legs(hops) {
       || (train(hop) && train(last)));
     if (same) {
       last.length_m += hop.length_m;
+      last.seconds += hop.seconds;
       last.shapes.push(hop.shape);
       if (hop.kind === 'ride down') last.kind = 'ride down';   // a train ride with a stretch downhill
     } else {
@@ -88,7 +89,7 @@ export async function findRoute(a, b, from) {
         FROM taken t JOIN unit_${tier.table} u ON u.rowid = t.edge
         GROUP BY u.hop)
       SELECT p.step, h.kind, h.feature_id, h.name, h.ref, h.described, h.colour, h.lift_type,
-             h.level, h.length_m, ST_AsGeoJSON(h.geometry) AS shape
+             h.level, h.length_m, h.seconds, ST_AsGeoJSON(h.geometry) AS shape
       FROM per_hop p JOIN hop h ON h.id = p.hop
       ORDER BY p.step`);
     if (hops.length) return done({ found: true, linked: true, tier, hops, legs: legs(hops) });
