@@ -31,7 +31,7 @@ try {
     const answer = page.evaluate(async (text) => {
       const started = performance.now();
       try {
-        const rows = (await conn.query(text)).toArray().map((r) => r.toJSON());
+        const rows = (await window.conn.query(text)).toArray().map((r) => r.toJSON());
         const shown = JSON.stringify(rows.slice(0, 12), (k, v) => typeof v === 'bigint' ? Number(v) : v);
         return `${rows.length} rows, ${Math.round(performance.now() - started)} ms: ${shown.slice(0, 1200)}`;
       } catch (e) {

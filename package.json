@@ -4,16 +4,23 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "data": "sh scripts/fetch.sh && npm run build",
-    "build": "mkdir -p data web/data && duckdb data/ski.duckdb -f scripts/prepare.sql && duckdb data/ski.duckdb -f scripts/derive.sql && duckdb data/ski.duckdb -f scripts/export.sql && duckdb -f scripts/check.sql",
-    "share": "duckdb data/ski.duckdb -f scripts/share.sql",
+    "data": "sh scripts/ski/fetch.sh && npm run build",
+    "build": "npm run build:ski",
+    "build:ski": "mkdir -p data web/data/ski && duckdb data/ski.duckdb -f scripts/ski/prepare.sql && duckdb data/ski.duckdb -f scripts/ski/derive.sql && duckdb data/ski.duckdb -f scripts/ski/export.sql && duckdb -f scripts/ski/check.sql",
+    "share": "duckdb data/ski.duckdb -f scripts/ski/share.sql",
     "serve": "node scripts/serve.mjs",
-    "smoke": "node scripts/smoke.mjs",
-    "phone": "node scripts/phone.mjs",
-    "offline": "node scripts/offline.mjs",
+    "preload": "node scripts/preload.mjs",
+    "lint": "eslint .",
+    "test": "node --test \"tests/unit/*.test.mjs\"",
+    "smoke": "node tests/walk/smoke.mjs",
+    "phone": "node tests/walk/phone.mjs",
+    "offline": "node tests/walk/offline.mjs",
     "artwork": "node scripts/artwork.mjs"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
     "playwright-core": "^1.66.0"
   }
 }

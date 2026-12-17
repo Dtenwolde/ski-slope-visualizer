@@ -24,7 +24,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # The same DuckDB as the DuckDB-WASM build that web/js/db.js loads, so the page reads
+  # The same DuckDB as the DuckDB-WASM build that web/js/core/db.js loads, so the page reads
   # Parquet files written by its own version.
   DUCKDB_VERSION: 2.0.1
 
@@ -33,6 +33,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
+      # A page whose code does not pass its checks is not published.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Lint and unit tests
+        run: npm ci && npm run lint && npm test
 
       - name: Install DuckDB
         run: |
@@ -59,13 +67,13 @@ jobs:
 
       - name: Download the OpenSkiMap dumps
         if: steps.dumps.outputs.cache-hit != 'true'
-        run: sh scripts/fetch.sh openskimap
+        run: sh scripts/ski/fetch.sh openskimap
 
       - name: Download today's snow depths from SLF
-        run: sh scripts/fetch.sh slf
+        run: sh scripts/ski/fetch.sh slf
 
       # Stops here, leaving yesterday's page up, if a download or a query fails or the
-      # result looks broken (scripts/check.sql).
+      # result looks broken (scripts/ski/check.sql).
       - name: Build the data
         run: npm run build
 

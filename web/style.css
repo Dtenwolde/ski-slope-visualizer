@@ -62,6 +62,7 @@ select, input[type=search], textarea { padding: 5px 7px; border: 1px solid var(-
 .segmented button + button { border-left: 1px solid var(--border); }
 .segmented button[aria-checked=true] { background: var(--text-primary); color: #ffffff; }
 
+#mode-switch { margin-top: 10px; }
 #tabs { display: flex; gap: 2px; margin-top: 10px; border-bottom: 1px solid var(--hairline); }
 #tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; margin-bottom: -1px; padding: 6px 12px; background: none; font-weight: 500; color: var(--text-secondary); }
 #tabs button:hover { color: var(--text-primary); }

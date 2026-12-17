@@ -1,0 +1,24 @@
+# Lint and unit tests, on every push and pull request. They need no data and no browser.
+# (The walk-throughs in tests/walk/ open the page in Chrome and ask the weather services
+# as a visitor would; they are run by hand: npm run smoke, phone, offline.)
+name: Checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
