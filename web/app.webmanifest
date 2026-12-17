@@ -1,7 +1,7 @@
 {
-  "name": "Swiss ski runs",
-  "short_name": "Ski runs",
-  "description": "Every ski run, lift and ski area in Switzerland on a 3D map: difficulty, steepness, sun, snow, avalanche danger, and routes from lift to lift.",
+  "name": "Swiss slopes and trails",
+  "short_name": "Ski & trails",
+  "description": "Switzerland's ski runs, cycling routes, mountain bike routes and hiking trails on a 3D map: difficulty, steepness, snow, weather, and routes from A to B.",
   "start_url": ".",
   "scope": ".",
   "display": "standalone",

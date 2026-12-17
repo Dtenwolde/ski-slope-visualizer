@@ -3,7 +3,8 @@
 #
 # What the daily run refreshes: the measured snow depths from SLF, which a browser cannot
 # fetch itself. The forecast and the avalanche bulletin are fetched live by the page.
-# The runs and lifts are refreshed once a week (see the cache step).
+# The runs and lifts are refreshed once a week, the cycling, mountain bike and hiking
+# routes and the hiking trails once a month (see the cache steps).
 name: Build and publish
 
 on:
@@ -24,7 +25,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # The same DuckDB as the DuckDB-WASM build that web/js/db.js loads, so the page reads
+  # The same DuckDB as the DuckDB-WASM build that web/js/core/db.js loads, so the page reads
   # Parquet files written by its own version.
   DUCKDB_VERSION: 2.0.1
 
@@ -33,6 +34,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
+      # A page whose code does not pass its checks is not published.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Lint and unit tests
+        run: npm ci && npm run lint && npm test
 
       - name: Install DuckDB
         run: |
@@ -59,13 +68,84 @@ jobs:
 
       - name: Download the OpenSkiMap dumps
         if: steps.dumps.outputs.cache-hit != 'true'
-        run: sh scripts/fetch.sh openskimap
+        run: sh scripts/ski/fetch.sh openskimap
 
       - name: Download today's snow depths from SLF
-        run: sh scripts/fetch.sh slf
+        run: sh scripts/ski/fetch.sh slf
+
+      # SchweizMobil's routes are 320 MB and change a few times a year: download them once
+      # a month. Until this month's files are there, last month's are restored; if the
+      # download fails, the page is built from those, and the next run tries again.
+      - name: Month, for the cache key
+        id: month
+        run: echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+
+      - name: SchweizMobil routes from the cache
+        id: routes
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            data/raw/astra-veloland
+            data/raw/astra-mountainbikeland
+            data/raw/astra-wanderland
+          key: schweizmobil-${{ steps.month.outputs.month }}
+          restore-keys: schweizmobil-
+
+      - name: Download the SchweizMobil routes
+        id: fetch-routes
+        if: steps.routes.outputs.cache-hit != 'true'
+        run: |
+          if sh scripts/routes/fetch.sh; then
+            echo "fresh=true" >> "$GITHUB_OUTPUT"
+          else
+            test -s data/raw/astra-veloland/veloland_2056.gpkg
+            test -s data/raw/astra-mountainbikeland/mountainbikeland_2056.gpkg
+            test -s data/raw/astra-wanderland/wanderland_2056.gpkg
+            echo "::warning::The SchweizMobil routes could not be downloaded: building from the files of an earlier month."
+          fi
+
+      - name: Keep this month's SchweizMobil routes
+        if: steps.fetch-routes.outputs.fresh == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            data/raw/astra-veloland
+            data/raw/astra-mountainbikeland
+            data/raw/astra-wanderland
+          key: schweizmobil-${{ steps.month.outputs.month }}
+
+      # swisstopo's hiking trails are 200 MB zipped and come out once a year: the same
+      # monthly download, and the same way on if it fails.
+      - name: swisstopo hiking trails from the cache
+        id: trails
+        uses: actions/cache/restore@v6
+        with:
+          path: data/raw/swisstopo-wanderwege
+          key: swisstopo-wanderwege-${{ steps.month.outputs.month }}
+          restore-keys: swisstopo-wanderwege-
+
+      - name: Download the swisstopo hiking trails
+        id: fetch-trails
+        if: steps.trails.outputs.cache-hit != 'true'
+        run: |
+          if sh scripts/hiking/fetch.sh; then
+            echo "fresh=true" >> "$GITHUB_OUTPUT"
+          else
+            test -s data/raw/swisstopo-wanderwege/SWISSTLM3D_WANDERWEGE.gpkg
+            echo "::warning::The swisstopo hiking trails could not be downloaded: building from the file of an earlier month."
+          fi
+
+      - name: Keep this month's swisstopo hiking trails
+        if: steps.fetch-trails.outputs.fresh == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: data/raw/swisstopo-wanderwege
+          key: swisstopo-wanderwege-${{ steps.month.outputs.month }}
 
       # Stops here, leaving yesterday's page up, if a download or a query fails or the
-      # result looks broken (scripts/check.sql).
+      # result looks broken (scripts/ski/check.sql, scripts/routes/check.sql,
+      # scripts/hiking/trails-check.sql). The routes' build installs DuckPGQ from the
+      # community extensions.
       - name: Build the data
         run: npm run build
 

@@ -1,7 +1,10 @@
-# Swiss ski runs
+# Swiss slopes and trails
 
-Every ski run, lift and ski area in Switzerland on a 3D map, with the areas that reach
-across the border shown whole.
+Switzerland's ski runs, cycling routes, mountain bike routes and hiking trails on one 3D
+map. It opens on the ski runs: every run, lift and ski area, with the areas that reach
+across the border shown whole. A switch above the panel opens the same map for the
+summer: SchweizMobil's signposted cycling, mountain bike and hiking routes, and every
+signposted hiking trail of the country.
 
 **[dtenwolde.github.io/ski-slope-visualizer](https://dtenwolde.github.io/ski-slope-visualizer/)**
 
@@ -18,9 +21,21 @@ across the border shown whole.
 - **Routes**: from lift to lift through as many stops as you like, on the runs you accept
   (blue only, up to red, up to black, itineraries too). A route comes with its time,
   metres of descent, an elevation profile and a GPX file; it can start from where you are.
+- **Cycling and mountain biking**: the national, regional and local routes in a sortable
+  list. A route comes with its stages in both directions, its climb, the surfaces
+  along the way, an elevation profile, the weather at its start and at its highest
+  point, and a GPX file. The network can be coloured by class of route, by surface or by
+  gradient, and a ride can be planned from any place to any other along the signposted
+  routes.
+- **Hiking**: the same for SchweizMobil's 440 numbered hiking routes, the barrier-free ones
+  among them, with the walking time of every stage in each direction. Zoomed in, the map
+  shows every signposted trail of the country (67,000 km, of which the numbered routes
+  are a sixth), coloured as it is signposted: hiking trail, mountain trail or alpine
+  trail. A hike is planned over all of them.
 - **On the mountain**: add the page to a phone's home screen and it opens without a
   connection, with the runs, the lifts, the last forecast and the map of the places you
-  have looked at before.
+  have looked at before; in the hiking mode with the trails of the valleys you have
+  looked at, and hikes can be planned there.
 - **SQL console**: every number and shape on the page comes out of a SQL query that runs
   in the browser, and the console runs your own on the same tables.
 
@@ -31,15 +46,82 @@ Pages serves them, and the page queries them with [DuckDB-WASM](https://github.c
 
 | Step | Where | What |
 |---|---|---|
-| Fetch | `scripts/fetch.sh` | OpenSkiMap's GeoJSON dumps (about 1 GB) and SLF's measured snow depths |
-| Build | `scripts/prepare.sql`, `derive.sql` | DuckDB with the spatial extension: Swiss runs and lifts, gradient stretch by stretch, the routing graph, the nearest snow station |
-| Export | `scripts/export.sql` | `web/data/*.parquet` (about 9 MB) and a list of their hashes |
-| Check | `scripts/check.sql` | Fails the build when a file looks broken, so that yesterday's page stays up |
+| Fetch | `scripts/ski/fetch.sh` | OpenSkiMap's GeoJSON dumps (about 1 GB) and SLF's measured snow depths |
+| Build | `scripts/ski/prepare.sql`, `derive.sql` | DuckDB with the spatial extension: Swiss runs and lifts, gradient stretch by stretch, the routing graph, the nearest snow station |
+| Export | `scripts/ski/export.sql` | `web/data/ski/*.parquet` (about 9 MB) and a list of their hashes |
+| Check | `scripts/ski/check.sql` | Fails the build when a file looks broken, so that yesterday's page stays up |
 | Page | `web/` | Plain ES modules, no bundler: MapLibre GL JS for the map, DuckDB-WASM with spatial for the queries, [DuckPGQ](https://duckpgq.org) for the routes |
+
+The cycling, mountain bike and hiking modes are built the same way, by one set of scripts
+for all three:
+
+| Step | Where | What |
+|---|---|---|
+| Fetch | `scripts/routes/fetch.sh` | The three SchweizMobil data sets of the Federal Roads Office, from data.geo.admin.ch (about 100 MB each) |
+| Build | `scripts/cycling/source.sql`, `scripts/mtb/source.sql` or `scripts/hiking/source.sql`, then `scripts/routes/prepare.sql`, `derive.sql` | Which file and where to, then the same for all: stretches, routes and their stages, 200 m pieces with their gradient, the towns along the way |
+| Export | `scripts/routes/export.sql` | `web/data/cycling/*.parquet` (2.5 MB), `web/data/mtb/*.parquet` (3.3 MB), `web/data/hiking/*.parquet` (4.7 MB) and their hashes |
+| Check | `scripts/routes/check.sql` | As for ski |
+
+The hiking mode has a second network beside its numbered routes: every signposted trail,
+from swisstopo. Its steps run between those above (`npm run build:hiking` has the order):
+
+| Step | Where | What |
+|---|---|---|
+| Fetch | `scripts/hiking/fetch.sh` | swisstopo's hiking trails (swissTLM3D), from data.geo.admin.ch (200 MB zipped) |
+| Build | `scripts/hiking/trails-prepare.sql`, `trails-derive.sql` | The 409,000 stretches of trail joined into 142,000 between junctions, each with its category, its surface, its heights and the numbered routes that run over it; each numbered stretch gets the category of the trail it lies on |
+| Export | `scripts/hiking/trails-export.sql` | `web/data/hiking/trails/`: one file for each of 146 squares of 20 km (`cell-*.parquet`, 93 kB on average, 14 MB in all), a list of them, and `links.parquet` (0.4 MB): every stretch without its line, which is what a hike is found over |
+| Check | `scripts/hiking/trails-check.sql` | As for ski |
+
+The page reads a square when the map comes to it, zoomed in, or when a hike runs through
+it; a visitor who looks at one valley fetches a few hundred kilobytes of trails and not
+14 MB. The trails are the one place where the page does not have all of its data from
+the start: without a connection it has the squares it has read before.
 
 The page fetches the forecast (Open-Meteo) and the avalanche bulletin (SLF) itself, so
 those are always today's. `.github/workflows/pages.yml` rebuilds and publishes on every
-push and once a day.
+push and once a day; the SchweizMobil files, which change a few times a year, and
+swisstopo's trails, which come out once a year, are downloaded once a month and kept in
+the workflow's cache in between.
+
+## How the page is put together
+
+The page opens in one **mode**: what the map is for. There are four: skiing, cycling,
+mountain biking and hiking, and the code is laid out so that another can be added beside
+them without touching them. The address says which mode is open (`#mode=…`, nothing for
+skiing), and the switch above the tabs opens another on the same part of the map.
+
+| Where | What |
+|---|---|
+| `web/js/main.js` | Starts the page: picks the mode, starts DuckDB and the map, hands over to the mode |
+| `web/js/modes.js` | The list of modes, and what a mode has to offer the page |
+| `web/js/core/` | The same in every mode: DuckDB, the data files and their cache, the map and its terrain, the panel and its tabs, search box, pointer, SQL console, charts, sun, GPX, the address, use without a connection |
+| `web/js/modes/ski/` | The ski mode: its tables, layers, colourings, views (areas, runs, route), weather and routing |
+| `web/js/kits/routes/` | What modes of one kind share. This kit is a whole mode of signposted routes: its tables, layers, colourings, views (routes, network, plan) and routing; and, for a mode that has one, a wider network of every signposted way, read region by region (`wider.js`) |
+| `web/js/modes/cycling/`, `web/js/modes/mtb/`, `web/js/modes/hiking/` | Three modes made with that kit: one file each, which says what is particular to it (its words, its classes of route, gradient classes, how fast one gets on; for hiking also the categories of trail and its wider network) |
+| `scripts/ski/`, `scripts/routes/`, `scripts/cycling/`, `scripts/mtb/`, `scripts/hiking/` | The builds, which write `web/data/<mode>/` |
+
+Three rules keep this apart, and `npm test` checks them: nothing in `core/` imports from a
+mode or a kit, or names one; a kit imports only from `core/` and its own folder, and names
+no mode; a mode imports only from `core/`, the kits and its own folder.
+
+There is no bundler, so `web/index.html` lists the modules the page starts with, for the
+browser to ask for all of them at once: those of the page itself, and those of the mode
+that the address names. After adding, moving or removing a module, `npm run preload`
+rewrites those lists; `npm test` fails while they are out of date.
+
+To add a mode `x`:
+
+1. A build in `scripts/x/` that writes `web/data/x/*.parquet` and a `manifest.json` with
+   their hashes (copy the last statement of `scripts/ski/export.sql`), and a
+   `build:x` script in `package.json` that `build` runs too.
+2. A folder `web/js/modes/x/` whose `index.js` exports what `web/js/modes.js` lists:
+   its markup for the panel, `mount`, `first`, `rest`, and so on. `modes/ski/` is the
+   example of a mode written out; `modes/cycling/` of one made with a kit.
+3. One line in `web/js/modes.js`, and `npm run preload`.
+
+A further set of signposted routes in SchweizMobil's layout needs a `source.sql` that
+names its file, and an `index.js` like `modes/hiking/index.js`, which has to say
+everything `kits/routes/config.js` lists. The hiking mode was added that way.
 
 ## Run it yourself
 
@@ -49,25 +131,42 @@ carries, so that the page reads files written by its own version), and a recent 
 
 ```sh
 npm install        # Playwright, for the walk-throughs only
-npm run data       # fetch the raw data and build web/data (about 1 GB of downloads)
+npm run data       # fetch the raw data and build web/data (about 1.5 GB of downloads)
 npm run serve      # http://localhost:8080
 ```
 
-`npm run build` builds again from data already fetched. The walk-throughs open the page
-in headless Chrome and check what a visitor would see:
+`npm run build` builds again from data already fetched; `npm run build:ski`,
+`build:cycling`, `build:mtb` and `build:hiking` build one mode. The three modes of
+signposted routes alone need only `sh scripts/routes/fetch.sh` (about 320 MB) and, for
+hiking, `sh scripts/hiking/fetch.sh` (200 MB); the cycling and mountain bike builds take
+a few seconds each, the hiking build half a minute. Two checks need neither data nor
+a browser, and run on every push (`.github/workflows/checks.yml`):
 
 ```sh
-npm run smoke      # desktop: every tab, colouring, route and console example
-npm run phone      # phone and tablet sizes, with taps
-npm run offline    # a visit with a connection, then one without
+npm run lint       # ESLint
+npm test           # unit tests, and the structure of the code: imports, the three rules above, the lists in index.html
 ```
 
-Each walk-through asks Open-Meteo for the forecast as a new visitor would, for about a
+The walk-throughs (`tests/walk/`) open the page in headless Chrome and check what a
+visitor would see:
+
+```sh
+npm run smoke      # ski, desktop: every tab, colouring, route and console example, and the switch between modes
+npm run routes     # cycling, mountain bike and hiking: the list, a route's card, the network, every trail close in, a planned ride or hike, the console, a phone
+npm run phone      # ski at phone and tablet sizes, with taps
+npm run offline    # a visit with a connection, then one without, in three modes
+```
+
+The ski walk-throughs ask Open-Meteo for the forecast as a new visitor would, for about a
 hundred ski areas at a time. More than three or four rounds within an hour run into its
 free hourly limit, and the forecast checks then fail until the hour is over.
 
-`scripts/dux.sql` and `scripts/share.sql` are for looking at the same tables in the DuckDB
-CLI or any other DuckDB client.
+`scripts/ski/dux.sql` and `scripts/ski/share.sql` are for looking at the ski tables in the
+DuckDB CLI or any other DuckDB client. `scripts/routes/route-check.sh cycling` (or `mtb`,
+`hiking`) opens the CLI on the routing graph of that mode's numbered routes, built as the page
+builds it, to try a DuckPGQ query outside the browser; `scripts/hiking/trails-graph.sh` does the
+same for the graph of every hiking trail (676,000 stops, 1.4 million edges), which is the one
+hikes are planned over.
 
 ## Data and licences
 
@@ -76,6 +175,8 @@ The code is under the [MIT licence](LICENSE). The data is not mine and keeps its
 | Data | Source | Licence |
 |---|---|---|
 | Runs, lifts, ski areas | [OpenSkiMap](https://openskimap.org), from © OpenStreetMap contributors | [ODbL](https://opendatacommons.org/licenses/odbl/) |
+| Cycling, mountain bike and hiking routes | [SchweizMobil](https://www.schweizmobil.ch/en) and the Federal Roads Office [ASTRA](https://www.astra.admin.ch/), the data sets "Veloland Schweiz", "Mountainbikeland Schweiz" and "Wanderland Schweiz" from [data.geo.admin.ch](https://data.geo.admin.ch) | Open government data: free to use, the source to be named |
+| Every signposted hiking trail, its category, surface and heights | [swisstopo](https://www.swisstopo.admin.ch), the data set "swissTLM3D Wanderwege" from [data.geo.admin.ch](https://data.geo.admin.ch) | Open government data: [free to use, the source to be named](https://www.swisstopo.admin.ch/ogd-conditions) |
 | Forecast | [Open-Meteo](https://open-meteo.com/) | CC BY 4.0 |
 | Avalanche bulletin, measured snow depths | [WSL Institute for Snow and Avalanche Research SLF](https://www.slf.ch) | CC BY 4.0 |
 | Base map | [swisstopo](https://www.swisstopo.admin.ch) | Open government data |
@@ -83,3 +184,7 @@ The code is under the [MIT licence](LICENSE). The data is not mine and keeps its
 
 The page is no substitute for the piste map, the signs on the mountain or the
 [SLF bulletin](https://www.slf.ch) itself: runs open and close, and the data can be wrong.
+The same holds for the routes and the trails: [SchweizMobil](https://www.schweizmobil.ch/en)
+says which are closed or diverted, and the page does not. A hike found here is the
+shortest over the signposted trails, whatever they are like: look at how it is signposted
+before setting out, an alpine trail asks for more than a hiking trail.

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Swiss ski runs</title>
-<meta name="description" content="Every ski run, lift and ski area in Switzerland on a 3D map: difficulty, steepness, sun, snow, avalanche danger, and routes from lift to lift.">
+<title>Swiss slopes and trails</title>
+<meta name="description" content="Switzerland's ski runs, cycling routes, mountain bike routes and hiking trails on a 3D map: difficulty, steepness, snow, weather, and routes from A to B.">
 <link rel="icon" type="image/svg+xml" href="logo.svg">
 <!-- On a phone's home screen the page opens like an app, and without a connection (sw.js). -->
 <link rel="manifest" href="app.webmanifest">
@@ -12,9 +12,9 @@
 <meta name="theme-color" content="#ffffff">
 <!-- What a link to the page looks like where it is shared. -->
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="Swiss ski runs">
-<meta property="og:title" content="Swiss ski runs">
-<meta property="og:description" content="Every ski run, lift and ski area in Switzerland on a 3D map: difficulty, steepness, sun, snow, avalanche danger, and routes from lift to lift.">
+<meta property="og:site_name" content="Swiss slopes and trails">
+<meta property="og:title" content="Swiss slopes and trails">
+<meta property="og:description" content="Switzerland's ski runs, cycling routes, mountain bike routes and hiking trails on a 3D map: difficulty, steepness, snow, weather, and routes from A to B.">
 <meta property="og:url" content="https://dtenwolde.github.io/ski-slope-visualizer/">
 <meta property="og:image" content="https://dtenwolde.github.io/ski-slope-visualizer/preview.jpg">
 <meta property="og:image:width" content="1200">
@@ -24,14 +24,43 @@
 <!-- crossorigin: so that the service worker can read, and keep, what the CDN answers -->
 <link rel="stylesheet" crossorigin href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.css">
 <link rel="stylesheet" href="style.css">
+<!-- The modules the page starts with, asked for at once: without this a browser finds them
+     one round of requests at a time. The page's own are listed; the script adds those of the
+     mode the address asks for. scripts/preload.mjs writes both (npm run preload). -->
+<!-- preload -->
+<link rel="modulepreload" href="js/core/console.js">
+<link rel="modulepreload" href="js/core/db.js">
+<link rel="modulepreload" href="js/core/layout.js">
+<link rel="modulepreload" href="js/core/map.js">
+<link rel="modulepreload" href="js/core/offline.js">
+<link rel="modulepreload" href="js/core/panel.js">
+<link rel="modulepreload" href="js/core/pointer.js">
+<link rel="modulepreload" href="js/core/search.js">
+<link rel="modulepreload" href="js/core/status.js">
+<link rel="modulepreload" href="js/core/url.js">
+<link rel="modulepreload" href="js/core/util.js">
+<link rel="modulepreload" href="js/main.js">
+<link rel="modulepreload" href="js/modes.js">
+<script>
+// The modules of the mode the address asks for; of the first mode if it asks for none, as js/modes.js has it.
+(() => {
+  const modules = {"ski":["core/chart.js","core/files.js","core/forecast.js","core/gpx.js","core/later.js","core/stops.js","core/sun.js","core/way.js","modes/ski/areas.js","modes/ski/colourings.js","modes/ski/danger.js","modes/ski/examples.js","modes/ski/index.js","modes/ski/layers.js","modes/ski/legs.js","modes/ski/panel.js","modes/ski/piste.js","modes/ski/pointer.js","modes/ski/route-view.js","modes/ski/routing.js","modes/ski/run-card.js","modes/ski/runs.js","modes/ski/search.js","modes/ski/state.js","modes/ski/tables.js","modes/ski/weather.js"],"cycling":["core/chart.js","core/files.js","core/forecast.js","core/gpx.js","core/later.js","core/stops.js","core/way.js","kits/routes/cells.js","kits/routes/classes.js","kits/routes/colourings.js","kits/routes/config.js","kits/routes/examples.js","kits/routes/layers.js","kits/routes/mode.js","kits/routes/network.js","kits/routes/outlook.js","kits/routes/panel.js","kits/routes/plan.js","kits/routes/pointer.js","kits/routes/routes-view.js","kits/routes/routing.js","kits/routes/search.js","kits/routes/state.js","kits/routes/tables.js","kits/routes/trail.js","kits/routes/ways.js","kits/routes/wider.js","modes/cycling/index.js"],"mtb":["core/chart.js","core/files.js","core/forecast.js","core/gpx.js","core/later.js","core/stops.js","core/way.js","kits/routes/cells.js","kits/routes/classes.js","kits/routes/colourings.js","kits/routes/config.js","kits/routes/examples.js","kits/routes/layers.js","kits/routes/mode.js","kits/routes/network.js","kits/routes/outlook.js","kits/routes/panel.js","kits/routes/plan.js","kits/routes/pointer.js","kits/routes/routes-view.js","kits/routes/routing.js","kits/routes/search.js","kits/routes/state.js","kits/routes/tables.js","kits/routes/trail.js","kits/routes/ways.js","kits/routes/wider.js","modes/mtb/index.js"],"hiking":["core/chart.js","core/files.js","core/forecast.js","core/gpx.js","core/later.js","core/stops.js","core/way.js","kits/routes/cells.js","kits/routes/classes.js","kits/routes/colourings.js","kits/routes/config.js","kits/routes/examples.js","kits/routes/layers.js","kits/routes/mode.js","kits/routes/network.js","kits/routes/outlook.js","kits/routes/panel.js","kits/routes/plan.js","kits/routes/pointer.js","kits/routes/routes-view.js","kits/routes/routing.js","kits/routes/search.js","kits/routes/state.js","kits/routes/tables.js","kits/routes/trail.js","kits/routes/ways.js","kits/routes/wider.js","modes/hiking/index.js"]};
+  const asked = /(?:^#|&)mode=([^&]*)/.exec(location.hash)?.[1];
+  for (const file of Object.hasOwn(modules, asked ?? '') ? modules[asked] : Object.values(modules)[0]) {
+    document.head.append(Object.assign(document.createElement('link'), { rel: 'modulepreload', href: `js/${file}` }));
+  }
+})();
+</script>
+<!-- /preload -->
 </head>
 <body>
 <div id="app" class="viz-root">
   <aside id="panel">
     <header class="top">
       <img src="logo.svg" width="36" height="36" alt="">
-      <h1>Swiss ski runs</h1>
-      <button id="copy-link" type="button" title="Copies an address that opens this same view: area, colouring, run, route and camera">Copy link</button>
+      <!-- The title and the search box's words are the mode's; these are the default mode's, until the script has run. -->
+      <h1 id="title">Swiss ski runs</h1>
+      <button id="copy-link" type="button" title="Copies an address that opens this same view">Copy link</button>
       <!-- Under the title on a wide screen; in its place, between the logo and the button, on a phone. -->
       <div id="search-box">
         <input id="search" type="search" placeholder="Search a ski area or a run" autocomplete="off" spellcheck="false"
@@ -43,103 +72,13 @@
     <!-- What is being loaded and what went wrong; nothing otherwise. -->
     <p id="status" role="status">Starting…</p>
 
-    <!-- The panel shows one of these at a time. A click on the map switches to the one it concerns. -->
-    <div id="tabs" role="tablist" aria-label="What the panel shows">
-      <button type="button" role="tab" id="tab-areas" data-view="areas" aria-controls="view-areas" aria-selected="true">Ski areas</button>
-      <button type="button" role="tab" id="tab-runs" data-view="runs" aria-controls="view-runs" aria-selected="false">Runs</button>
-      <button type="button" role="tab" id="tab-route" data-view="route" aria-controls="view-route" aria-selected="false">Route</button>
-    </div>
+    <!-- Which mode the page is in, where there is more than one (js/modes.js). -->
+    <div id="mode-switch" class="segmented" role="radiogroup" aria-label="What the map is for" hidden></div>
 
-    <section id="view-areas" class="view" role="tabpanel" aria-labelledby="tab-areas">
-      <div id="area-list">
-        <table id="areas">
-          <thead><tr>
-            <th data-sort="name" title="Sort by name">Area</th>
-            <th data-sort="km" title="Kilometres of downhill runs">km</th>
-            <th data-sort="snow_next_cm" title="Snow forecast for the top of the area over today and the next two days, in cm (Open-Meteo)">New snow</th>
-            <th data-sort="snow_depth_cm" title="Snow depth in cm, measured at the nearest SLF station within 15 km">Depth</th>
-          </tr></thead>
-          <tbody></tbody>
-        </table>
-        <p class="note">Snow in cm: forecast for the next three days, and the depth measured nearby. An area that crosses the border is shown whole. Areas with less than 10 km of runs are found by the search.</p>
-      </div>
+    <!-- The mode's views, one shown at a time, follow their tabs here (js/core/panel.js). A click on the map switches to the one it concerns. -->
+    <div id="tabs" role="tablist" aria-label="What the panel shows"></div>
 
-      <div id="area-card" hidden>
-        <h2><span id="area-name"></span><button id="area-close" type="button">All areas</button></h2>
-        <div id="area-bar" class="split" role="img"></div>
-        <dl id="area-facts"></dl>
-        <h3>Freezing level over the next five days</h3>
-        <p id="forecast-note" class="note"></p>
-        <div id="frost-chart" class="chart"></div>
-        <table id="forecast">
-          <thead><tr><th>Day</th><th>Sky</th><th title="New snow at the top, cm">Snow</th><th title="Lowest and highest temperature at the top">Top °C</th><th title="Lowest and highest temperature at the base">Base °C</th><th title="Strongest gust at the top, km/h">Gusts</th></tr></thead>
-          <tbody></tbody>
-        </table>
-        <details>
-          <summary>Freezing level as a table</summary>
-          <div class="scroll"><table id="frost-table"><thead><tr><th>Time</th><th>Freezing level</th><th>Top</th><th>Base</th></tr></thead><tbody></tbody></table></div>
-        </details>
-      </div>
-    </section>
-
-    <section id="view-runs" class="view" role="tabpanel" aria-labelledby="tab-runs" hidden>
-      <div id="run" hidden>
-        <h2><span id="run-name"></span><button id="run-close" type="button" title="Close this run" aria-label="Close this run">×</button></h2>
-        <dl id="run-facts"></dl>
-        <p id="run-danger" class="danger" hidden></p>
-        <div id="chart" class="chart"></div>
-        <details>
-          <summary>Elevation profile as a table</summary>
-          <div class="scroll"><table id="profile-table"><thead><tr><th>Distance</th><th>Elevation</th><th>Gradient</th></tr></thead><tbody></tbody></table></div>
-        </details>
-      </div>
-      <p id="run-hint" class="note">Click a run on the map for its length, gradient and elevation profile.</p>
-
-      <div class="field"><span id="mode-label">Colour the runs by</span>
-        <div id="modes" class="segmented" role="radiogroup" aria-labelledby="mode-label"></div>
-      </div>
-      <!-- The day and the time the sun colouring is for. -->
-      <div id="sun-controls" class="field" hidden>
-        <span>Sun on</span>
-        <div class="row">
-          <input id="sun-date" type="date" aria-label="Day">
-          <button id="sun-now" type="button" title="The time it is now; in the dark, the middle of today">Now</button>
-        </div>
-        <input id="sun-time" type="range" step="15" aria-label="Time of day, from sunrise to sunset">
-        <output id="sun-said" for="sun-date sun-time"></output>
-      </div>
-      <h3>Runs in view</h3>
-      <table id="stats"><thead><tr></tr></thead><tbody></tbody><tfoot></tfoot></table>
-      <p class="note" id="mode-note"></p>
-      <div class="field"><span id="presets-label">Show</span>
-        <div id="presets" class="chips" role="group" aria-labelledby="presets-label"></div>
-      </div>
-    </section>
-
-    <section id="view-route" class="view" role="tabpanel" aria-labelledby="tab-route" hidden>
-      <p class="note">From one lift or run to another, through as many stops as you like. Lifts go up, runs go down; trains count as lifts.</p>
-      <ol id="stops"></ol>
-      <button id="add-stop" type="button" class="end"><b>A</b><span>Add a start</span></button>
-      <button id="from-here" type="button" hidden title="The lift or run nearest to you. Your position stays in this browser.">Start from where I am</button>
-      <label class="field"><span>I accept</span>
-        <select id="tier"></select>
-      </label>
-      <div id="route-result" role="status"></div>
-      <p id="route-danger" class="danger" role="status" hidden></p>
-      <div id="route-bar" class="split" role="img" hidden></div>
-      <div id="route-chart" class="chart" hidden></div>
-      <div id="route-steps"></div>
-      <p id="route-note" class="note" hidden>Times are rough: a lift at its ride time, skiing at a steady 20 km/h, no queues or breaks.</p>
-      <div id="route-actions">
-        <button id="route-gpx" type="button" hidden title="The route as a GPX track, for a watch or a map app">Download GPX</button>
-        <button id="route-clear" type="button" hidden>Clear the route</button>
-      </div>
-    </section>
-
-    <footer>
-      Data: <a href="https://openskimap.org">OpenSkiMap</a>, <a href="https://open-meteo.com/">Open-Meteo</a>,
-      <a href="https://www.slf.ch">SLF</a>. Licences: ⓘ on the map.
-    </footer>
+    <footer id="credits"></footer>
   </aside>
 
   <!-- On a narrow screen the map sits above the panel, and this bar between them is dragged to share the height. -->
@@ -150,18 +89,9 @@
       <div id="tip" hidden></div>
       <div id="layers" class="map-card">
         <button id="layers-toggle" type="button" aria-expanded="false" aria-controls="layers-list">Layers</button>
-        <div id="layers-list" hidden>
-          <label class="check"><input type="checkbox" id="layer-lifts" checked> Lifts</label>
-          <label class="check"><input type="checkbox" id="layer-snow" checked> New snow forecast (zoomed out)</label>
-          <label class="check"><input type="checkbox" id="layer-danger"> Avalanche danger</label>
-        </div>
+        <div id="layers-list" hidden></div>
       </div>
-      <div id="danger-key" class="map-card" hidden>
-        <strong>Avalanche danger</strong>
-        <ul id="danger-legend" class="legend"></ul>
-        <p class="note" id="layers-note"></p>
-        <p class="note">Not for decisions in avalanche terrain: read the <a href="https://www.slf.ch" target="_blank" rel="noopener">SLF bulletin</a> itself.</p>
-      </div>
+      <!-- What the mode lays over the map follows here. -->
     </div>
     <section id="console" class="closed" aria-label="SQL console">
       <div class="bar">
@@ -175,7 +105,7 @@
       <p id="engine" class="note"></p>
       <div class="body">
         <textarea id="sql" spellcheck="false" aria-label="SQL"
-          placeholder="Any DuckDB SQL. A result with a GEOMETRY column is drawn on the map. Tables: runs, lifts, ski_areas, run_profile, run_segments, node, hop, area_weather, avalanche, snow_station; property graph: ski."></textarea>
+          placeholder="Any DuckDB SQL. A result with a GEOMETRY column is drawn on the map."></textarea>
         <div id="result" class="scroll"></div>
       </div>
     </section>

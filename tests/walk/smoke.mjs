@@ -1,0 +1,654 @@
+// Opens the page in headless Chrome and walks through what it offers: the three tabs of
+// the panel, the area table and an area's forecast, the colourings (the sun by the hour among
+// them), a run's profile, routes with their times and their GPX file, a route across the
+// border, the device's location, what the panel points at on the map, the search, the SQL
+// console and a shared address; then the switch between modes, an itinerary under a high
+// avalanche danger, what is asked for before its table has been read, and a second visit,
+// which finds the data files in the browser's own store. (Opening without a connection:
+// tests/walk/offline.mjs.)
+// Prints what it saw and saves screenshots.
+//   node tests/walk/smoke.mjs [screenshot folder]
+// It asks Open-Meteo and SLF for today's weather, as the page does.
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chromium } from 'playwright-core';
+import { serve } from '../../scripts/serve.mjs';
+
+const shots = process.argv[2] ?? 'out';
+await mkdir(shots, { recursive: true });
+
+const server = await serve('web', 0);
+const url = `http://127.0.0.1:${server.address().port}/`;
+const browser = await chromium.launch({ channel: 'chrome', headless: true });
+const problems = [];
+const failures = [];
+const expect = (condition, what) => { if (!condition) failures.push(what); };
+
+const VIEWPORT = { width: 1500, height: 950 };
+/** A page of its own; with `context`, one that shares that context's storage. `settled: false` returns at the first picture. */
+async function open(address, { context = null, settled = true, prepare = null } = {}) {
+  // A page whose requests are held back or rewritten here gets no service worker: its requests would pass these by.
+  const page = context ? await context.newPage() : await browser.newPage({ viewport: VIEWPORT, serviceWorkers: prepare ? 'block' : 'allow' });
+  await prepare?.(page);
+  page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
+  page.on('pageerror', (e) => problems.push(String(e)));
+  // MapLibre cancels the tiles it no longer needs while the camera moves: not a failure.
+  page.on('requestfailed', (r) => {
+    const reason = r.failure()?.errorText;
+    if (reason !== 'net::ERR_ABORTED') problems.push(`request failed: ${r.url()} ${reason}`);
+  });
+  await page.goto(address);
+  await page.waitForFunction(() => window.skiApp !== undefined, null, { timeout: 120_000 });
+  const started = await page.evaluate(() => ({ ready: skiApp.ready, error: skiApp.error }));
+  if (!started.ready) throw new Error(`the page did not start: ${started.error}`);
+  if (settled) await page.waitForFunction(() => skiApp.settled, null, { timeout: 180_000 });
+  return page;
+}
+const text = (page, selector) => page.locator(selector).innerText();
+const rows = (page, selector) => page.locator(selector).allInnerTexts().then((list) => list.map((t) => t.replace(/\s+/g, ' ').trim()));
+const shot = (page, name) => page.screenshot({ path: join(shots, `${name}.png`) });
+const print = (title, value) => console.log(`\n## ${title}\n${typeof value === 'string' ? value : JSON.stringify(value, null, 1)}`);
+
+// What an element says, shown or not.
+const content = (page, selector) => page.evaluate((sel) => document.querySelector(sel).textContent.replace(/\s+/g, ' ').trim(), selector);
+// What the panel points at on the map right now: the kinds of the shapes in the "hover" source.
+const pointed = (page) => page.evaluate(async () =>
+  (await skiApp.map.getSource('hover').getData()).features.map((f) => f.properties.kind ?? f.geometry.type));
+// The tab that is open, and how its content compares with the room it has.
+const panel = (page) => page.evaluate(() => {
+  const view = document.querySelector('.view:not([hidden])');
+  return { tab: document.querySelector('#tabs [aria-selected=true]').dataset.view, content: view.scrollHeight, room: view.clientHeight,
+    screens: +(view.scrollHeight / view.clientHeight).toFixed(2) };
+});
+
+let failed;
+try {
+  const page = await open(url);
+
+  // ---- start
+  const start = await page.evaluate(async () => ({
+    version: (await skiApp.sql('SELECT version() AS v'))[0].v,
+    extensions: (await skiApp.sql("SELECT extension_name FROM duckdb_extensions() WHERE loaded AND extension_name IN ('spatial', 'duckpgq') ORDER BY 1")).map((r) => r.extension_name),
+    tables: await skiApp.sql(`SELECT table_name, estimated_size AS rows FROM duckdb_tables() WHERE table_name IN
+      ('runs', 'lifts', 'ski_areas', 'run_segments', 'node', 'hop', 'stop', 'unit', 'area_weather', 'avalanche', 'area_danger') ORDER BY 1`),
+    graphs: await skiApp.sql("SELECT count(*) AS n FROM stop_component"),
+    files: Object.entries(skiApp.arrived).map(([name, f]) => `${name} ${(f.bytes / 1e6).toFixed(2)} MB${f.kept ? ', kept' : ''}`).sort(),
+    megabytes: Object.values(skiApp.arrived).reduce((sum, f) => sum + f.bytes, 0) / 1e6,
+    // The page cuts the shapes of hops and stretches out of the runs' and the lifts' lines.
+    // Each must come out as long as the build says it is, and a hop must leave from its own start.
+    hops: (await skiApp.sql(`
+      SELECT count(*) AS n, count(*) FILTER (h.geometry IS NULL) AS without_shape,
+             count(*) FILTER (kind <> 'walk' AND abs(ST_Length_Spheroid(h.geometry) - length_m) > greatest(2, 0.01 * length_m)) AS length_off,
+             count(*) FILTER (length_m >= 100 AND ST_Distance(ST_StartPoint(h.geometry), ST_Point(a.lon, a.lat))
+                                                 > ST_Distance(ST_EndPoint(h.geometry), ST_Point(a.lon, a.lat))) AS wrong_way
+      FROM hop h JOIN node a ON a.id = h.src`))[0],
+    stretches: (await skiApp.sql(`
+      SELECT count(*) AS n, count(*) FILTER (geometry IS NULL) AS without_shape,
+             count(*) FILTER (abs(ST_Length_Spheroid(geometry) - (to_m - from_m)) > greatest(5, 0.05 * (to_m - from_m))) AS length_off
+      FROM run_segments`))[0],
+    profile: (await skiApp.sql('SELECT count(*) AS heights, count(DISTINCT run_id) AS runs, min(seq) AS first, max(distance_m) AS longest_m FROM run_profile'))[0],
+    kinds: await skiApp.sql('SELECT downhill, count(*) AS runs FROM runs GROUP BY 1 ORDER BY 1'),
+    statusShown: !document.getElementById('status').hidden,
+    panelWords: document.getElementById('panel').innerText.split(/\s+/).length,
+  }));
+  print('Start', { ...start, status: await content(page, '#status'), engine: await content(page, '#engine'), panel: await panel(page) });
+  expect(start.version.startsWith('v2.'), 'DuckDB 2.x');
+  expect(start.extensions.length === 2, 'spatial and duckpgq loaded');
+  expect(!start.statusShown, 'no status line once everything is loaded');
+  const engine = await content(page, '#engine');
+  expect([/DuckDB-WASM v2/, /runs drawn/, /graph of/, /forecast for/, /MB of data in 9 files/].every((fact) => fact.test(engine)), 'the engine facts are in the console');
+  expect(start.files.length === 9 && start.megabytes < 10, 'nine data files, under 10 MB together');
+  expect(start.hops.n > 15000 && start.hops.without_shape === 0 && start.hops.length_off === 0 && start.hops.wrong_way === 0,
+    'every hop is cut out of its run or lift: as long as it should be, and the right way round');
+  expect(start.stretches.n > 20000 && start.stretches.without_shape === 0 && start.stretches.length_off === 0, 'every stretch is cut out of its run, as long as it should be');
+  expect(start.profile.heights > 200000 && start.profile.first === 1 && start.profile.longest_m > 5000, 'the heights along the runs are one row each');
+  expect(start.kinds.length === 2 && start.kinds.every((kind) => kind.runs > 3000), 'downhill runs and the others are in one table');
+  const areaRows = await rows(page, '#areas tbody tr');
+  print('Ski areas table, first rows', areaRows.slice(0, 4));
+  expect(areaRows.length > 90, 'area table filled');
+  const portes = areaRows.find((row) => row.startsWith('Les Portes du Soleil')) ?? '';
+  expect(/VS · FR/.test(portes) && Number(portes.match(/FR (\d+)/)?.[1]) > 400, 'an area that crosses the border is listed whole, with the country across it');
+  expect(start.tables.find((t) => t.table_name === 'area_weather')?.rows > 90, 'forecast loaded');
+  expect(start.tables.find((t) => t.table_name === 'avalanche')?.rows > 100, 'bulletin loaded');
+  await page.waitForTimeout(3000);
+  await shot(page, '1-switzerland');
+
+  // ---- sorting the area table; a row points at its area on the map
+  await page.click('#areas th[data-sort=snow_next_cm]');
+  await page.waitForTimeout(400);
+  print('Areas by forecast snow', (await rows(page, '#areas tbody tr')).slice(0, 3));
+  await page.hover('#areas tbody tr >> nth=1');
+  await page.waitForTimeout(300);
+  const ring = await pointed(page);
+  await shot(page, '2-area-row-points-at-the-map');
+  await page.hover('#search');
+  print('Pointing at an area row', { during: ring, after: await pointed(page) });
+  expect(ring.join() === 'ring' && (await pointed(page)).length === 0, 'an area row points at its area on the map');
+
+  // ---- avalanche layer, switched on from the map
+  await page.click('#layers-toggle');
+  await page.click('#layer-danger');
+  await page.waitForTimeout(2500);
+  print('Avalanche key on the map', await content(page, '#danger-key'));
+  expect(await page.locator('#danger-key').isVisible(), 'the avalanche key shows while the layer is on');
+  await shot(page, '3-avalanche-danger');
+  await page.click('#layer-danger');
+  await page.click('#layers-toggle');
+  expect(!(await page.locator('#danger-key').isVisible()) && !(await page.locator('#layers-list').isVisible()), 'the key and the layer list close again');
+
+  // ---- one area with its forecast
+  const zermatt = await page.evaluate(async () => {
+    const [area] = await skiApp.sql("SELECT id, name FROM ski_areas WHERE name ILIKE '%Zermatt%' ORDER BY downhill_km DESC LIMIT 1");
+    await skiApp.selectArea(area.id);
+    return area;
+  });
+  await page.waitForTimeout(9000);
+  const areaFacts = await rows(page, '#area-facts dd');
+  expect(/\d+ km of them in Switzerland/.test(areaFacts[0]) && (await text(page, '#area-name')).endsWith('(VS, IT)'), 'the area card says how much of a border area is Swiss');
+  print('Area card', {
+    area: zermatt.name,
+    facts: areaFacts,
+    forecastDays: await rows(page, '#forecast tbody tr'),
+    chart: await page.locator('#frost-chart svg').count(),
+    hours: await page.locator('#frost-table tbody tr').count(),
+    panel: await panel(page),
+  });
+  expect(await page.locator('#frost-chart svg').count() === 1, 'freezing level chart drawn');
+  expect(!(await page.locator('#forecast-note').isVisible()), 'no waiting note once the forecast is in');
+  await page.hover('#frost-chart svg', { position: { x: 200, y: 80 } });
+  await page.waitForTimeout(300);
+  await shot(page, '4-area-forecast');
+
+  // ---- the colourings, on the Runs tab
+  await page.click('#tab-runs');
+  for (const mode of ['steepness', 'facing', 'sun', 'difficulty']) {
+    await page.click(`#colourings button[data-colouring=${mode}]`);
+    await page.waitForTimeout(mode === 'steepness' ? 5000 : 2500);
+    if (mode === 'sun') {
+      // The shortest day, in the morning and at midday. DuckDB's sum and the page's own must agree stretch by stretch.
+      const sun = await page.evaluate(async () => {
+        const maths = await import('./js/core/sun.js');
+        const read = () => ({ said: document.getElementById('sun-said').textContent, slider: document.getElementById('sun-time').value,
+          table: [...document.querySelectorAll('#stats tbody tr')].map((tr) => tr.innerText.replace(/\s+/g, ' ').trim()),
+          paint: JSON.stringify(skiApp.map.getPaintProperty('segments', 'line-color')).slice(0, 7) });
+        await skiApp.setSun({ date: '2026-12-21', minutes: 9 * 60 });
+        const morning = read();
+        await skiApp.setSun({ minutes: 12 * 60 + 30 });
+        const midday = read();
+        const centre = skiApp.map.getCenter();
+        const at = maths.sunPosition(maths.swissInstant('2026-12-21', 12 * 60 + 30), centre.lat, centre.lng);
+        const stretches = await skiApp.sql(`SELECT slope_pct, aspect_deg, ${maths.sunShareSql(at)} AS share FROM run_segments USING SAMPLE 3000 ROWS`);
+        const apart = Math.max(...stretches.map((s) => Math.abs(s.share - maths.sunShare(at, s.slope_pct, s.aspect_deg))));
+        return { morning, midday, apart, compared: stretches.length, address: decodeURIComponent(location.hash).match(/sun=[^&]*/)?.[0] };
+      });
+      await page.focus('#sun-time');
+      await page.keyboard.press('ArrowRight');
+      await page.waitForTimeout(800);
+      const stepped = await content(page, '#sun-said');
+      print('Sun on the shortest day', { ...sun, afterOneStepOfTheSlider: stepped });
+      expect(/^09:00: the sun stands \d+° above the horizon, in the south-east\.$/.test(sun.morning.said), 'the sun in the morning stands low in the south-east');
+      expect(/^12:30: the sun stands 2\d° above the horizon, in the south\.$/.test(sun.midday.said), 'the sun at midday stands in the south');
+      expect(sun.morning.table.join() !== sun.midday.table.join() && sun.midday.paint === '["step"', 'the colours and the numbers follow the time of day');
+      expect(sun.compared === 3000 && sun.apart < 1e-9, 'DuckDB and the page agree on how the sun strikes a stretch');
+      expect(sun.address === 'sun=2026-12-21T12:30' && stepped.startsWith('12:45'), 'the time is in the address, and the slider moves it');
+    }
+    print(`Runs in view by ${mode}`, await rows(page, '#stats tbody tr, #stats tfoot tr'));
+    expect(await page.locator('#stats tbody tr').count() >= 2, `${mode}: classes in view`);
+    expect(await page.locator('#sun-controls').isVisible() === (mode === 'sun'), `${mode}: the day and the time show for the sun only`);
+    if (mode !== 'difficulty') await shot(page, `5-colour-by-${mode}`);
+  }
+  expect(await page.locator('#colourings button').count() === 4, 'four colourings');
+
+  // ---- one run: opening it switches to the Runs tab, and the chart points along the run
+  await page.click('#tab-areas');
+  const run = await page.evaluate(async () => {
+    const [r] = await skiApp.sql(`SELECT id, name FROM runs WHERE downhill AND colour = 'black' AND ski_area ILIKE '%Zermatt%'
+                                  AND name IS NOT NULL ORDER BY length_m DESC LIMIT 1`);
+    await skiApp.showRunById(r.id, { fit: false });
+    return r;
+  });
+  await page.waitForTimeout(600);
+  const dots = [];
+  for (const x of [90, 200, 330]) {
+    await page.hover('#chart svg', { position: { x, y: 60 } });
+    await page.waitForTimeout(250);
+    dots.push(await page.evaluate(async () => (await skiApp.map.getSource('hover').getData()).features.map((f) => f.geometry.coordinates.map((v) => +v.toFixed(4)))[0]));
+  }
+  print('Run', { run: run.name, facts: await rows(page, '#run-facts dd'), tip: await text(page, '#chart .tip'),
+    profilePoints: await page.locator('#profile-table tbody tr').count(), dotsAlongTheRun: dots, panel: await panel(page) });
+  expect((await panel(page)).tab === 'runs', 'opening a run switches to the Runs tab');
+  expect(dots.every(Boolean) && new Set(dots.map(String)).size === 3, 'the chart moves a dot along the run on the map');
+  await shot(page, '6-run-profile');
+  await page.hover('#search');
+  await page.click('#run-close');
+  expect(!(await page.locator('#run').isVisible()) && await page.evaluate(() => skiApp.state.run === null), 'a run can be closed');
+  await page.evaluate((id) => skiApp.showRunById(id, { fit: false }), run.id);
+
+  // ---- the Route tab: with no route yet, the next clicks on the map set its ends
+  await page.click('#tab-route');
+  const picking = await page.evaluate(() => ({ picking: skiApp.state.picking, button: document.getElementById('add-stop').textContent.trim() }));
+  await page.click('#tab-areas');
+  print('Opening the Route tab', { ...picking, afterLeaving: await page.evaluate(() => skiApp.state.picking) });
+  expect(picking.picking && !(await page.evaluate(() => skiApp.state.picking)), 'the Route tab starts picking, another tab ends it');
+
+  // ---- route with three stops: village, glacier, village again, asking for blue runs only
+  const route = await page.evaluate(async () => {
+    const at = async (label) => (await skiApp.sql('SELECT lon, lat FROM node WHERE label = ?', [label]))[0];
+    const top = await at('Matterhorn Glacier Ride II (top station)');
+    const village = await at('Matterhorn Express 1 (bottom station)');
+    await skiApp.addStop(village.lon, village.lat);
+    await skiApp.addStop(top.lon, top.lat);
+    await skiApp.addStop(village.lon, village.lat, { fit: true });
+    return { stops: skiApp.state.stops.map((stop) => stop.label) };
+  });
+  await page.waitForTimeout(6000);
+  const closed = await panel(page);
+  await shot(page, '7-route-three-stops');
+  const stepCount = await page.locator('#route-steps li').count();
+  const parts = await rows(page, '#route-steps .part b');
+  const partLines = await rows(page, '#route-steps .part summary small');
+  await page.locator('#route-steps details').nth(1).locator('summary').click();
+  await page.locator('#route-steps details').nth(1).locator('li').nth(2).hover();
+  await page.waitForTimeout(300);
+  const leg = await pointed(page);
+  const steps = await rows(page, '#route-steps details >> nth=1 >> li');
+  await shot(page, '8-route-step-points-at-the-map');
+  print('Route', { ...route, listed: await rows(page, '#stops li span'), result: await text(page, '#route-result'),
+    bar: await page.getAttribute('#route-bar', 'aria-label'), parts, partLines, steps: stepCount, secondPart: steps.slice(0, 4),
+    pointedAt: leg, pins: await rows(page, '.pin'), tabBadge: await page.getAttribute('#tab-route', 'data-count'),
+    panelWithStepsClosed: closed, panelWithOnePartOpen: await panel(page) });
+  expect(route.stops.length === 3 && parts.length === 2 && stepCount >= 8, 'route through three stops has two parts');
+  expect(parts.every((part, i) => part === `${route.stops[i]} to ${route.stops[i + 1]}`), 'each part is headed by its two stops');
+  expect(closed.tab === 'route' && closed.screens <= 1, 'the route with its steps closed fits the panel');
+  expect(leg.length >= 1 && leg.every((kind) => kind === 'leg'), 'a step points at its stretch on the map');
+  expect((await page.locator('.pin').count()) === 3, 'one pin per stop');
+  expect(!/DuckPGQ|ms\b/.test(await text(page, '#route-result')), 'no engine talk in the route');
+  const took = /(\d+ min|\d+ h \d\d)$/;
+  expect(/, about (\d+ min|\d+ h \d\d): /.test(await text(page, '#route-result')) && partLines.every((line) => line.includes(', about '))
+    && steps.every((step) => took.test(step)) && await page.locator('#route-note').isVisible(), 'the route, its parts and its steps say how long they take');
+  // heights: metres down on skis, metres up on each lift, and the profile of the whole route
+  const high = await page.evaluate(() => ({
+    result: document.getElementById('route-result').textContent,
+    lifts: [...document.querySelectorAll('#route-steps li')].map((li) => li.textContent).filter((step) => step.startsWith('↑')),
+    chart: document.querySelector('#route-chart svg')?.getAttribute('aria-label') ?? null,
+  }));
+  await page.hover('#route-chart svg', { position: { x: 200, y: 70 } });
+  await page.waitForTimeout(300);
+  const onChart = { tip: await text(page, '#route-chart .tip'), pointedAt: await pointed(page) };
+  print('Heights on the route', { ...high, ...onChart });
+  const skied = Number(high.result.match(/and ([\d,]+) m down on skis/)?.[1].replace(',', ''));
+  expect(skied > 1800 && skied < 2600, 'the route says how many metres it goes down on skis');
+  expect(high.lifts.length === 3 && high.lifts.every((step) => /, [\d,]+ m up, /.test(step)), 'each lift says how far it climbs');
+  expect(/from 1,6\d\d m to 1,6\d\d m over .* between 1,6\d\d m and 3,8\d\d m/.test(high.chart ?? ''), 'the profile runs from the village to the glacier and back');
+  expect(/ m$/.test(onChart.tip.split('\n')[0]) && /along the route: /.test(onChart.tip) && onChart.pointedAt.join() === 'dot', 'a point on the profile reads its height and shows on the map');
+  // the GPX file: a waypoint per stop, a track per part, a height on every point
+  const gpx = await page.evaluate(() => {
+    const file = skiApp.gpx(), doc = new DOMParser().parseFromString(file, 'application/xml');
+    const count = (tag) => doc.getElementsByTagName(tag).length;
+    const heights = [...doc.getElementsByTagName('ele')].map((e) => Number(e.textContent));
+    return { wellFormed: !count('parsererror'), waypoints: count('wpt'), tracks: count('trk'), points: count('trkpt'), bytes: file.length,
+      heights: heights.length, lowest: Math.min(...heights), highest: Math.max(...heights),
+      names: [...doc.getElementsByTagName('name')].map((n) => n.textContent) };
+  });
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('#route-gpx')]);
+  print('GPX', { ...gpx, downloaded: download.suggestedFilename() });
+  expect(gpx.wellFormed && gpx.waypoints === 3 && gpx.tracks === 2 && gpx.points > 200, 'the route as GPX: a waypoint per stop, a track per part');
+  expect(gpx.heights === gpx.points + gpx.waypoints && gpx.lowest > 1500 && gpx.highest > 3700 && gpx.highest < 3900, 'every point of the GPX file has its height');
+  expect(download.suggestedFilename() === 'ski-route.gpx', 'the button downloads the GPX file');
+  await page.hover('#search');
+  const address = await page.evaluate(() => location.href);
+
+  // ---- taking the middle stop out leaves no way: lifts only go up
+  await page.locator('#stops li button').nth(1).click();
+  await page.waitForTimeout(1500);
+  print('Middle stop taken out', { listed: await rows(page, '#stops li span'), result: await text(page, '#route-result') });
+  expect((await page.locator('#stops li').count()) === 2, 'a stop can be taken out');
+
+  // ---- the train: Lauterbrunnen up to Wengen with lifts and blue runs only
+  const train = await page.evaluate(async () => {
+    const station = async (lon, lat) => (await skiApp.sql(`
+      SELECT n.lon, n.lat FROM node n JOIN hop h ON h.src = n.id
+      WHERE h.lift_type = 'railway' ORDER BY (n.lon - ${lon}) ** 2 + (n.lat - ${lat}) ** 2 LIMIT 1`))[0];
+    const lauterbrunnen = await station(7.9087, 46.5985), wengen = await station(7.9212, 46.6056);
+    skiApp.clearRoute();
+    await skiApp.addStop(lauterbrunnen.lon, lauterbrunnen.lat);
+    await skiApp.addStop(wengen.lon, wengen.lat, { fit: true });
+    return { lauterbrunnen, wengen };
+  });
+  await page.waitForTimeout(5000);
+  const trainSteps = await rows(page, '#route-steps li');
+  print('Train', { ...train, result: await text(page, '#route-result'), steps: trainSteps,
+    stepsOpen: await page.locator('#route-steps details[open]').count() });
+  expect(trainSteps.some((step) => step.includes('Train')) && !(await text(page, '#route-result')).includes('no way'), 'the train to Wengen counts as a lift');
+  expect(await page.locator('#route-steps details[open]').count() === 1, 'a short route shows its steps straight away');
+  await shot(page, '9-train');
+
+  // ---- across the border: from Zermatt down to Breuil-Cervinia in Italy
+  const border = await page.evaluate(async () => {
+    const [village] = await skiApp.sql("SELECT lon, lat FROM node WHERE label = 'Matterhorn Express 1 (bottom station)'");
+    const [cervinia] = await skiApp.sql(`SELECT lon, lat, label FROM node WHERE label LIKE '%(bottom station)'
+                                          ORDER BY (lon - 7.6310) ** 2 + (lat - 45.9340) ** 2 LIMIT 1`);
+    skiApp.clearRoute();
+    await skiApp.addStop(village.lon, village.lat);
+    await skiApp.addStop(cervinia.lon, cervinia.lat, { fit: true });
+    const route = await skiApp.updateRoute();
+    const runs = route.parts[0].found ? route.parts[0].legs.filter((leg) => leg.kind === 'run').map((leg) => `'${leg.feature_id}'`) : [];
+    const [italian] = await skiApp.sql(`SELECT count(*) AS n FROM runs WHERE country = 'IT' AND id IN (${runs.join() || "''"})`);
+    return { to: cervinia.label, found: route.parts[0].found, italianRuns: Number(italian.n), result: document.getElementById('route-result').textContent };
+  });
+  await page.waitForTimeout(4000);
+  print('Across the border', border);
+  expect(border.found && border.italianRuns >= 1, 'a route crosses the border into Italy');
+  await shot(page, '9b-across-the-border');
+
+  // ---- where am I: a route that starts there, and the dot on the map
+  const context = page.context();
+  await context.grantPermissions(['geolocation']);
+  const station = await page.evaluate(async () => (await skiApp.sql("SELECT lon, lat FROM node WHERE label = 'Matterhorn Express 1 (bottom station)'"))[0]);
+  await context.setGeolocation({ latitude: 47.3779, longitude: 8.5403 });              // Zurich main station: no piste for miles
+  await page.evaluate(() => skiApp.clearRoute());
+  await page.click('#tab-areas');
+  await page.click('#tab-route');
+  const offered = await page.locator('#from-here').isVisible();
+  await page.click('#from-here');
+  await page.waitForFunction(() => /not within|could not|may not/.test(document.getElementById('route-result').textContent), null, { timeout: 30_000 });
+  const far = await text(page, '#route-result');
+  await context.setGeolocation({ latitude: station.lat + 0.0004, longitude: station.lon });   // some 45 m from the valley station in Zermatt
+  await page.waitForTimeout(11_000);                                                    // the page accepts a position up to 10 s old
+  await page.click('#from-here');
+  await page.waitForFunction(() => skiApp.state.stops.length === 1, null, { timeout: 30_000 });
+  await page.waitForTimeout(3500);
+  const here = await page.evaluate(() => ({ start: skiApp.state.stops[0].label, picking: skiApp.state.picking,
+    button: document.getElementById('add-stop').textContent.trim(), offeredStill: !document.getElementById('from-here').hidden,
+    zoom: +skiApp.map.getZoom().toFixed(1) }));
+  await page.click('.maplibregl-ctrl-geolocate');
+  await page.waitForTimeout(4000);
+  const dot = await page.locator('.maplibregl-user-location-dot').count();
+  await shot(page, '9c-where-am-i');
+  await page.click('.maplibregl-ctrl-geolocate');                                       // and off again
+  print('Where am I', { offered, far, ...here, dotOnTheMap: dot });
+  expect(offered && far.includes('not within 400 m'), 'far from any run, the page says so');
+  expect(here.start.includes('Matterhorn Express 1') && here.picking && here.button.includes('the end') && !here.offeredStill, 'a route starts at the lift nearest to the device, and the next click sets its end');
+  expect(dot === 1, 'the map shows where the device is');
+
+  // ---- what blue runs reach from the village
+  await page.evaluate(async () => {
+    const [village] = await skiApp.sql("SELECT lon, lat FROM node WHERE label = 'Matterhorn Express 1 (bottom station)'");
+    skiApp.clearRoute();
+    await skiApp.addStop(village.lon, village.lat);
+    skiApp.map.jumpTo({ center: [village.lon, village.lat], zoom: 12.5 });
+  });
+  await page.waitForTimeout(4000);
+  print('Reach', await text(page, '#route-result'));
+  expect(/\d+ runs/.test(await text(page, '#route-result')), 'one stop shows what it reaches');
+  await shot(page, '10-reach-on-blue');
+  await page.evaluate(() => skiApp.clearRoute());
+
+  // ---- a run without a name is called by its number or by where it leads
+  const titles = await page.evaluate(async () => {
+    const out = {};
+    for (const [kind, where] of [['numbered', 'ref IS NOT NULL'], ['described', 'ref IS NULL AND described IS NOT NULL'], ['neither', 'ref IS NULL AND described IS NULL']]) {
+      const [r] = await skiApp.sql(`SELECT id FROM runs WHERE downhill AND name IS NULL AND ${where} AND length_m > 300 ORDER BY id LIMIT 1`);
+      await skiApp.showRunById(r.id, { fit: false });
+      out[kind] = document.getElementById('run-name').textContent;
+    }
+    return out;
+  });
+  print('Titles of runs without a name', titles);
+  expect(titles.numbered.startsWith('Piste ') && /^Unnamed run (to|from|along) /.test(titles.described) && titles.neither === 'Unnamed run', 'runs without a name get a title');
+  await page.evaluate((id) => skiApp.showRunById(id, { fit: false }), run.id);
+
+  // ---- search
+  await page.fill('#search', 'matter');
+  await page.waitForTimeout(1200);
+  print('Search for "matter"', await rows(page, '#search-results li'));
+  expect(await page.locator('#search-results li button').count() >= 2, 'search finds areas or runs');
+  await page.keyboard.press('Escape');
+
+  // ---- the chips; and a filter that is more than a condition must be refused
+  await page.click('#presets button:has-text("Black runs")');
+  await page.waitForTimeout(800);
+  const chips = await page.evaluate(() => ({ where: skiApp.state.where,
+    pressed: [...document.querySelectorAll('#presets [aria-pressed=true]')].map((b) => b.textContent) }));
+  const guard = await page.evaluate(async () => {
+    const refused = [];
+    for (const attempt of ['true); DROP TABLE runs; --', 'true); DROP TABLE runs; SELECT (1']) {
+      await skiApp.applyWhere(attempt);
+      refused.push(document.getElementById('status').textContent.split('\n')[0]);
+    }
+    await skiApp.applyWhere('downhill AND length_m > 7000');
+    const custom = [...document.querySelectorAll('#presets [aria-pressed=true]')].map((b) => b.textContent);
+    await skiApp.applyWhere('downhill');
+    return { refused, custom, runsLeft: (await skiApp.sql('SELECT count(*) AS n FROM runs'))[0].n, where: skiApp.state.where,
+      statusShown: !document.getElementById('status').hidden };
+  });
+  print('Chips and the filter guard', { chips, ...guard });
+  expect(chips.where.includes("colour = 'black'") && chips.pressed.join() === 'Black runs', 'a chip filters the runs and shows as pressed');
+  expect(guard.custom.join() === 'Custom filter', 'a condition that is no chip gets one of its own');
+  expect(guard.runsLeft > 13000 && guard.where === 'downhill' && !guard.statusShown, 'a second statement in the filter is refused, and the error goes away');
+  // runs lit at night: the chip, and the line on such a run's card
+  await page.click('#presets button:has-text("Lit at night")');
+  await page.waitForTimeout(800);
+  const lit = await page.evaluate(async () => {
+    const [r] = await skiApp.sql('SELECT id FROM runs WHERE downhill AND lit ORDER BY snowmaking DESC NULLS LAST, length_m DESC LIMIT 1');
+    await skiApp.showRunById(r.id, { fit: false });
+    const out = { where: skiApp.state.where, drawn: (await skiApp.map.getSource('runs').getData()).features.length,
+      also: [...document.querySelectorAll('#run-facts dt')].find((dt) => dt.textContent === 'Also')?.nextElementSibling.textContent,
+      chips: document.querySelectorAll('#presets button').length };
+    await skiApp.applyWhere('downhill');
+    return out;
+  });
+  print('Lit at night', lit);
+  expect(lit.where === 'downhill AND lit' && lit.drawn > 100 && lit.drawn < 2000 && /lit at night/.test(lit.also ?? ''), 'the chip shows the runs lit at night, and a run says so');
+
+  // ---- SQL console: every example
+  await page.click('#console-toggle');
+  print('Under the console bar', await text(page, '#engine'));
+  const examples = await page.locator('#examples option').count() - 1;
+  for (let i = 0; i < examples; i++) {
+    const label = await page.locator('#examples option').nth(i + 1).innerText();
+    await page.selectOption('#examples', String(i));
+    await page.waitForFunction(() => /\d|failed/.test(document.getElementById('console-status').textContent), null, { timeout: 120_000 });
+    const said = await text(page, '#console-status');
+    const error = await page.locator('#result .error').count() ? await text(page, '#result .error') : null;
+    print(`Console: ${label}`, error ? `${said}: ${error}` : said);
+    expect(!error, `console example "${label}"`);
+    if (label.startsWith('Graph: the largest')) { await page.waitForTimeout(5000); await shot(page, '11-console-networks'); }
+    await page.evaluate(() => { document.getElementById('console-status').textContent = ''; });
+  }
+
+  // ---- the address of the route view opens the same view
+  const again = await open(address);
+  await again.waitForTimeout(8000);
+  const restored = await again.evaluate(() => ({
+    area: skiApp.state.area?.name, stops: skiApp.state.stops.map((stop) => stop.label),
+    tier: skiApp.state.tier, run: skiApp.state.run, view: skiApp.state.view, result: document.getElementById('route-result').textContent,
+    steps: document.querySelectorAll('#route-steps li').length,
+  }));
+  print('Opened from the address', { address, ...restored });
+  expect(restored.stops.join('|') === route.stops.join('|') && restored.steps === stepCount, 'address restores the route');
+  expect(restored.area === zermatt.name && restored.run === run.id, 'address restores area and run');
+  expect(restored.view === 'route' && (await panel(again)).tab === 'route', 'address restores the tab');
+  await shot(again, '12-from-address');
+
+  // ---- a link made before routes had more than two ends, before the tabs, with the colouring that is gone
+  const old = await open(address.replace(/stops=([^&]*?)%3B[^&]*%3B([^&]*)/, 'from=$1&to=$2').replace(/&?tab=[a-z]+/, '') + '&mode=frost');
+  await old.waitForTimeout(8000);
+  const oldLink = await old.evaluate(() => ({ stops: skiApp.state.stops.map((stop) => stop.label), view: skiApp.state.view, mode: skiApp.state.colouring }));
+  print('Opened from an old address', oldLink);
+  expect(oldLink.stops.length === 2 && oldLink.stops[0] === route.stops[0] && oldLink.stops[1] === route.stops[2], 'an address with from and to still opens');
+  expect(oldLink.view === 'route' && oldLink.mode === 'difficulty', 'an old address lands on the route, with the default colouring');
+
+  // ---- the modes. The switch opens another mode on the same part of the map, and what one
+  // mode keeps in the address means nothing to the next. (The other modes have a walk-through
+  // of their own, tests/walk/routes.mjs. The forecast is not asked for: three more visits would be.)
+  const two = await open(`${url}#map=11.5/46.0/7.75/0/40&mode=steepness`, { prepare: (page) => page.route(/api\.open-meteo\.com/, (route) => route.abort('aborted')) });
+  const inMode = (page) => page.evaluate(() => ({
+    mode: skiApp.mode, title: document.title, colouring: skiApp.state.colouring, area: skiApp.state.area?.name ?? null,
+    offered: [...document.querySelectorAll('#mode-switch button')].map((button) => button.textContent),
+    shown: !document.getElementById('mode-switch').hidden, chosen: document.querySelector('#mode-switch [aria-checked=true]')?.textContent,
+    camera: /map=[^&]*/.exec(location.hash)?.[0], address: location.hash.slice(1).replace(/map=[^&]*&?/, ''),
+  }));
+  const switchTo = async (page, label, id) => {
+    await page.locator('#mode-switch button', { hasText: label }).click();
+    await page.waitForFunction((wanted) => window.skiApp?.mode === wanted && skiApp.settled, id, { timeout: 120_000 });
+  };
+  await two.evaluate(async () => {
+    const [area] = await skiApp.sql("SELECT id FROM ski_areas WHERE name ILIKE '%Zermatt%' ORDER BY downhill_km DESC LIMIT 1");
+    await skiApp.selectArea(area.id, { fly: false });
+  });
+  const before = await inMode(two);
+  await switchTo(two, 'Cycling', 'cycling');
+  const other = { ...(await inMode(two)), routes: await two.locator('#routes tbody tr').count(), tabs: await rows(two, '#tabs button') };
+  await switchTo(two, 'Ski', 'ski');
+  const back = { ...(await inMode(two)), runs: await two.evaluate(async () => (await skiApp.map.getSource('runs').getData()).features.length) };
+  print('The modes', { before, other, back });
+  expect(before.mode === 'ski' && before.colouring === 'steepness', 'an address from before there were modes opens the first mode, with its colouring');
+  expect(before.shown && before.offered.join() === 'Ski,Cycling,Mountain bike,Hiking' && before.chosen === 'Ski', 'there is a switch between the modes, on the one that is open');
+  expect(/colour=steepness/.test(before.address) && /area=/.test(before.address) && !/mode=/.test(before.address), 'the first mode is not named in the address');
+  expect(other.mode === 'cycling' && other.chosen === 'Cycling' && other.address === 'mode=cycling' && other.title === 'Swiss cycling routes',
+    'the switch opens the other mode, and the address names it and nothing of the first');
+  expect(other.camera === before.camera && other.area === null && other.routes > 100 && other.tabs.join() === 'Routes,Network,Plan',
+    'the other mode opens on the same part of the map, with its own panel');
+  expect(back.mode === 'ski' && back.chosen === 'Ski' && back.address === '' && back.camera === before.camera && back.title === 'Swiss ski runs'
+    && back.area === null && back.colouring === 'difficulty' && back.runs > 6000, 'and back again, afresh');
+  await two.close();
+
+  // ---- an itinerary against the avalanche bulletin. Today's levels are what they are, so one
+  // region is given level 4 above 1,500 m; then above 4,500 m, which no run reaches.
+  const snowy = await open(url);
+  const flagged = await snowy.evaluate(async () => {
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 700));
+    // the longest piece of an itinerary in a region the bulletin covers, and the places it joins
+    const [piece] = await skiApp.sql(`
+      SELECT r.id, r.name, a.lon AS lon0, a.lat AS lat0, b.lon AS lon1, b.lat AS lat1
+      FROM hop h JOIN runs r ON r.id = h.feature_id JOIN node a ON a.id = h.src JOIN node b ON b.id = h.dst
+      WHERE h.kind = 'run' AND r.colour = 'yellow' AND r.top_m BETWEEN 2000 AND 4000
+        AND EXISTS (FROM avalanche v WHERE v.level > 0 AND ST_Intersects(v.geometry, r.geometry))
+      ORDER BY h.length_m DESC LIMIT 1`);
+    const set = (above) => skiApp.sql(`
+      UPDATE avalanche SET level = 4, danger = 'high', core = 'High danger above ${above}m.', core_above_m = ${above}, core_below_m = NULL
+      WHERE ST_Intersects(geometry, (SELECT geometry FROM runs WHERE id = '${piece.id}'))`);
+    const card = async () => { await skiApp.showRunById(piece.id, { fit: false }); await settle(); return document.getElementById('run-danger').textContent; };
+    await set(1500); await skiApp.markDanger();
+    const [{ level }] = await skiApp.sql(`SELECT avalanche_level AS level FROM runs WHERE id = '${piece.id}'`);
+    const reached = await card();
+    // a piste beside it gets no such card
+    const [piste] = await skiApp.sql("SELECT id FROM runs WHERE downhill AND colour = 'red' AND avalanche_level = 4 LIMIT 1");
+    await skiApp.showRunById(piste.id, { fit: false }); await settle();
+    const onPiste = document.getElementById('run-danger').hidden;
+    // a route along the itinerary
+    skiApp.closeRun();
+    document.getElementById('tier').value = '3';
+    document.getElementById('tier').dispatchEvent(new Event('change'));
+    await skiApp.addStop(piece.lon0, piece.lat0);
+    await skiApp.addStop(piece.lon1, piece.lat1, { fit: true });
+    const route = { note: document.getElementById('route-danger').textContent, hidden: document.getElementById('route-danger').hidden,
+      steps: [...document.querySelectorAll('#route-steps li')].map((li) => li.textContent.replace(/\s+/g, ' ').trim()) };
+    await set(4500); await skiApp.markDanger();
+    const [{ level: below }] = await skiApp.sql(`SELECT avalanche_level AS level FROM runs WHERE id = '${piece.id}'`);
+    const notReached = await card();
+    await skiApp.updateRoute();
+    return { itinerary: piece.name, level, reached, onPiste, route, below, notReached, routeNoteAfterwards: document.getElementById('route-danger').hidden };
+  });
+  await snowy.click('#tab-route');
+  await shot(snowy, '13-itinerary-under-high-danger');
+  await snowy.close();
+  print('An itinerary where the avalanche danger is high', flagged);
+  expect(flagged.level === 4 && /^Avalanche danger level 4 of 5, high, in .+\. High danger above 1500m\. An itinerary is neither groomed nor patrolled: check that it is open before you set off\. SLF bulletin$/.test(flagged.reached),
+    'an itinerary under level 3 or more says so on its card, with a warning');
+  expect(flagged.onPiste, 'a piste carries no avalanche note');
+  expect(!flagged.route.hidden && /^Avalanche danger level 4 of 5, high, on an itinerary of this route today\./.test(flagged.route.note)
+    && flagged.route.steps.some((step) => /avalanche danger level 4$/.test(step)), 'a route over that itinerary is warned of it, and so is its step');
+  expect(flagged.below === null && /This run does not reach those heights\. SLF bulletin$/.test(flagged.notReached) && !/check that it is open/.test(flagged.notReached)
+    && flagged.routeNoteAfterwards, 'a level given for heights the run does not reach brings no warning');
+
+  // ---- asked for before it is there: the files behind the first picture held back for two seconds
+  const hurried = await open(url, { settled: false, prepare: (page) =>
+    page.route(/data\/ski\/(runs_other|run_segments|run_profile|nodes|hops)\.parquet/, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      await route.continue();
+    }) });
+  const early = await hurried.evaluate(async () => {
+    const drawn = async (source) => (await skiApp.map.getSource(source).getData()).features.length;
+    const late = "('run_segments', 'run_profile', 'node', 'hop')";
+    const atFirstPicture = {
+      lateTables: (await skiApp.sql(`SELECT count(*) AS n FROM duckdb_tables() WHERE table_name IN ${late}`))[0].n,
+      runsInTable: (await skiApp.sql('SELECT count(*) AS n FROM runs'))[0].n, runsDrawn: await drawn('runs'), liftsDrawn: await drawn('lifts'),
+      areas: document.querySelectorAll('#areas tbody tr').length,
+    };
+    const said = new Set();
+    const line = document.getElementById('status');
+    new MutationObserver(() => { if (line.textContent) said.add(line.textContent); }).observe(line, { childList: true, characterData: true, subtree: true });
+    // a colouring by stretch, a run's profile, the trails, a stop, a query: each has to wait for its table
+    await skiApp.setColouring('steepness');
+    const stretches = await drawn('segments');
+    const [run] = await skiApp.sql("SELECT id FROM runs WHERE downhill AND ski_area ILIKE '%Zermatt%' ORDER BY length_m DESC LIMIT 1");
+    await skiApp.showRunById(run.id);
+    const chart = document.querySelectorAll('#chart svg').length, profileRows = document.querySelectorAll('#profile-table tbody tr').length;
+    const trailsShown = await skiApp.applyWhere("list_contains(uses, 'nordic')");
+    const trails = await drawn('runs');
+    await skiApp.applyWhere('downhill');
+    await skiApp.setColouring('difficulty');
+    await skiApp.addStop(7.742827, 46.014693);              // the Matterhorn Express in Zermatt
+    const stop = skiApp.state.stops[0]?.label;
+    document.getElementById('sql').value = 'SELECT kind, count(*) AS hops FROM hop GROUP BY 1';
+    const query = await skiApp.sqlConsole.execute();
+    return { atFirstPicture, said: [...said], stretches, chart, profileRows, trailsShown, trails, stop, query,
+      lateTablesNow: (await skiApp.sql(`SELECT count(*) AS n FROM duckdb_tables() WHERE table_name IN ${late}`))[0].n };
+  });
+  await hurried.waitForFunction(() => skiApp.settled, null, { timeout: 180_000 });
+  await hurried.waitForFunction(() => /From here, on/.test(document.getElementById('route-result').textContent), null, { timeout: 30_000 });
+  print('Asked for before it was there', { ...early, afterwards: await content(hurried, '#route-result'), status: await content(hurried, '#status') });
+  expect(early.atFirstPicture.lateTables === 0 && early.atFirstPicture.runsInTable === early.atFirstPicture.runsDrawn && early.atFirstPicture.runsDrawn > 6000
+    && early.atFirstPicture.liftsDrawn > 2000 && early.atFirstPicture.areas > 90, 'the first picture is there with the downhill runs, the lifts and the areas, before any other table');
+  expect(early.said.some((line) => /^Reading /.test(line)), 'the page says what it is waiting for');
+  expect(early.stretches > 20000 && early.chart === 1 && early.profileRows > 50, 'a colouring by stretch and a profile wait for their tables');
+  expect(early.trailsShown && early.trails > 3000, 'the trails wait for the other runs');
+  expect(early.stop === 'Matterhorn Express 1 (bottom station)' && early.query?.rows === 4 && early.lateTablesNow === 4, 'a stop and a query wait for theirs');
+  expect((await content(hurried, '#status')) === '', 'no status line is left behind');
+  await hurried.close();
+
+  // ---- a second visit takes the files from the browser's own store; one that has changed since is fetched again
+  const visitor = await browser.newContext({ viewport: VIEWPORT, serviceWorkers: 'block' });
+  const firstVisit = await open(url, { context: visitor });
+  const fetchedFirst = await firstVisit.evaluate(() => Object.values(skiApp.arrived).filter((f) => !f.kept).length);
+  await firstVisit.close();
+  const secondVisit = await open(url, { context: visitor });
+  const second = await secondVisit.evaluate(async () => ({
+    kept: Object.values(skiApp.arrived).filter((f) => f.kept).length, said: document.getElementById('engine').textContent.match(/[\d.]+ MB of data[^·.]*/)?.[0],
+    held: (await (await caches.open('ski-data')).keys()).length,
+    drawn: (await skiApp.map.getSource('runs').getData()).features.length,
+  }));
+  await secondVisit.close();
+  // the list now names another snow file: only that one is fetched, and the old one is let go
+  const thirdVisit = await open(url, { context: visitor, prepare: (page) => page.route(/data\/ski\/manifest\.json/, async (route) => {
+    const list = await (await route.fetch()).json();
+    list.find((entry) => entry.file === 'snow_stations.parquet').hash = 'f'.repeat(64);
+    await route.fulfill({ json: list });
+  }) });
+  const third = await thirdVisit.evaluate(async () => ({
+    fetched: Object.entries(skiApp.arrived).filter(([, f]) => !f.kept).map(([name]) => name),
+    held: (await (await caches.open('ski-data')).keys()).length,
+    stations: (await skiApp.sql('SELECT count(*) AS n FROM snow_station'))[0].n,
+  }));
+  await thirdVisit.close();
+  await visitor.close();
+  print('A second visit, and one after a file changed', { fetchedOnTheFirst: fetchedFirst, second, third });
+  expect(fetchedFirst === 9 && second.kept === 9 && second.held === 9 && second.drawn > 6000, 'a second visit takes all nine files from the browser');
+  expect(third.fetched.join() === 'snow_stations' && third.held === 8, 'a changed file is fetched again, alone, and the old one is dropped');
+
+  if (problems.length) print('Problems in the browser', [...new Set(problems)].join('\n'));
+  if (failures.length) print('FAILED', failures);
+  failed = failures.length > 0 || problems.length > 0;
+} catch (error) {
+  failed = true;
+  console.error(error);
+  if (problems.length) print('Problems in the browser', [...new Set(problems)].join('\n'));
+  if (failures.length) print('FAILED so far', failures);
+} finally {
+  await browser.close();
+  server.close();
+}
+console.log(failed ? '\nSmoke test FAILED' : '\nSmoke test passed');
+process.exit(failed ? 1 : 0);

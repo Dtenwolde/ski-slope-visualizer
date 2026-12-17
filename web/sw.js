@@ -3,7 +3,7 @@
 // the page has asked for once is kept.
 //
 //   this site's own files      the newest the network gives within three seconds, else the copy kept
-//   data/*.parquet             not handled here: js/files.js keeps them by the hash of their content
+//   data/…/*.parquet           not handled here: js/core/files.js keeps them by the hash of their content
 //   the map library, DuckDB    kept for good: their addresses carry their version
 //   map style and tile lists   the newest, else the copy kept
 //   map tiles, fonts, symbols  kept as they are looked at, the oldest dropped beyond MAX_TILES
@@ -11,8 +11,8 @@
 //
 // The names begin with "ski-" because every site at this origin shares one store. Change
 // the number in a name to drop what an earlier version kept.
-const SHELL = 'ski-shell-v1', LIBS = 'ski-libs-v1', MAP = 'ski-map-v1', TILES = 'ski-tiles-v1', WEATHER = 'ski-weather-v1';
-const KEPT_BY_THE_PAGE = 'ski-data';            // js/files.js
+const SHELL = 'ski-shell-v2', LIBS = 'ski-libs-v1', MAP = 'ski-map-v1', TILES = 'ski-tiles-v1', WEATHER = 'ski-weather-v1';
+const KEPT_BY_THE_PAGE = 'ski-data';            // js/core/files.js
 const MAX_TILES = 1500;
 const WAIT_MS = 3000;
 
@@ -22,7 +22,7 @@ const isMap = (host) => host === 'tiles.mapterhorn.com' || /^vectortiles\d*\.geo
 /** How a request is answered: { cache, newest } or null to leave it to the browser. */
 function rule(url) {
   if (url.origin === scope.origin) {
-    if (!url.pathname.startsWith(scope.pathname) || /\/data\/[^/]+\.parquet$/.test(url.pathname)) return null;
+    if (!url.pathname.startsWith(scope.pathname) || /\/data\/([^/]+\/)*[^/]+\.parquet$/.test(url.pathname)) return null;
     return { cache: SHELL, newest: true };
   }
   if (['cdn.jsdelivr.net', 'extensions.duckdb.org', 'community-extensions.duckdb.org'].includes(url.hostname)) return { cache: LIBS };
@@ -46,19 +46,19 @@ let poorUntil = 0;
 /** The newest from the network; the copy kept if the network fails, errs or takes too long. */
 async function newest(request, name, wait, event) {
   const cache = await caches.open(name);
-  const kept = await cache.match(request);
+  const held = await cache.match(request);
   const fresh = fetch(request).then((response) => {
     if (response.ok) event.waitUntil(cache.put(request, response.clone()).catch(() => {}));
     return response;
   });
-  if (!kept) return fresh;
+  if (!held) return fresh;
   event.waitUntil(fresh.catch(() => {}));        // a late answer is still kept for next time
-  if (Date.now() < poorUntil) return kept;
+  if (Date.now() < poorUntil) return held;
   const late = new Promise((resolve) => setTimeout(resolve, wait, null));
   const response = await Promise.race([fresh.catch(() => null), late]);
   if (response?.ok) return response;
   poorUntil = Date.now() + 30_000;
-  return kept;
+  return held;
 }
 
 let puts = 0;
