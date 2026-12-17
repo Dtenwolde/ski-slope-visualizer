@@ -38,7 +38,7 @@ await page.addStyleTag({ content: `
 await page.evaluate((src) => {
   const title = document.createElement('div');
   title.id = 'preview-title';
-  title.innerHTML = `<img src="${src}" alt=""><div><b>Swiss ski runs</b><span>Every run and lift on a 3D map</span></div>`;
+  title.innerHTML = `<img src="${src}" alt=""><div><b>Swiss slopes and trails</b><span>Ski runs, cycling and hiking on a 3D map</span></div>`;
   document.getElementById('map').append(title);
   skiApp.map.resize();
   skiApp.map.jumpTo({ center: [7.742, 45.972], zoom: 11.75, pitch: 62, bearing: 196 });

@@ -2,6 +2,9 @@
 // the arrow keys. Used for a run's elevation profile and an area's freezing level.
 import { svg, fmt } from './util.js';
 
+/** How strong the wash is under the spans of a chart: every other one darker. */
+const SPAN_TONES = [0.3, 0.08];
+
 /**
  * points:  [{ x, y, ... }] in x order
  * colour:  the line's ink
@@ -11,12 +14,14 @@ import { svg, fmt } from './util.js';
  * read:    (point) => [headline, detail]   the tooltip's two lines
  * aria:    a sentence describing the chart
  * onPoint: (point | null) => void          the point under the crosshair, for whoever shows it elsewhere
+ * spans:   [{ x0, x1, label }] stretches of the x axis that follow each other, told apart by a
+ *          wash that is darker under every other one, a line where one ends and its label on top
  * height:  of the drawing, against a width of 388
  */
-export function lineChart(box, { points, colour, wash = false, refs = [], xTicks = [], read, aria, onPoint, height = 190 }) {
+export function lineChart(box, { points, colour, wash = false, refs = [], xTicks = [], spans = [], read, aria, onPoint, height = 190 }) {
   box.replaceChildren();
   if (points.length < 2) return;
-  const W = 388, H = height, m = { top: 12, right: 14, bottom: 26, left: 58 };
+  const W = 388, H = height, m = { top: spans.length ? 20 : 12, right: 14, bottom: 26, left: 58 };
   const plotW = W - m.left - m.right, plotH = H - m.top - m.bottom;
   const x0 = points[0].x, x1 = points.at(-1).x;
   const values = [...points.map((p) => p.y), ...refs.map((r) => r.y)];
@@ -44,7 +49,26 @@ export function lineChart(box, { points, colour, wash = false, refs = [], xTicks
   }
   const path = points.map((p, i) => `${i ? 'L' : 'M'}${x(p.x).toFixed(1)},${y(p.y).toFixed(1)}`).join('');
   root.append(grid, axis);
-  if (wash) root.append(svg('path', { d: `${path}L${x(x1)},${y(y0)}L${x(x0)},${y(y0)}Z`, fill: colour, 'fill-opacity': 0.1 }));
+  if (spans.length) {
+    // Under the line, each span's own stretch of it: every other one darker (SPAN_TONES).
+    const parted = svg('g', { class: 'spans' });
+    spans.forEach((span, n) => {
+      const own = points.filter((p) => p.x >= span.x0 && p.x <= span.x1);
+      if (own.length > 1) {
+        const under = own.map((p, i) => `${i ? 'L' : 'M'}${x(p.x).toFixed(1)},${y(p.y).toFixed(1)}`).join('');
+        parted.append(svg('path', { d: `${under}L${x(own.at(-1).x).toFixed(1)},${y(y0)}L${x(own[0].x).toFixed(1)},${y(y0)}Z`,
+          fill: colour, 'fill-opacity': SPAN_TONES[n % 2] }));
+      }
+      if (n) parted.append(svg('line', { x1: x(span.x0), x2: x(span.x0), y1: m.top - 4, y2: m.top + plotH }));
+      // its label, where the span is wide enough to carry it
+      if (x(span.x1) - x(span.x0) >= 7 * String(span.label).length + 4) {
+        parted.append(svg('text', { x: (x(span.x0) + x(span.x1)) / 2, y: m.top - 7, 'text-anchor': 'middle' }, span.label));
+      }
+    });
+    root.append(parted);
+  } else if (wash) {
+    root.append(svg('path', { d: `${path}L${x(x1)},${y(y0)}L${x(x0)},${y(y0)}Z`, fill: colour, 'fill-opacity': 0.1 }));
+  }
   root.append(ref, svg('path', { d: path, fill: 'none', stroke: colour, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
 
   // Crosshair: the pointer picks an x, never the 2 px line itself.

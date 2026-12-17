@@ -113,6 +113,23 @@ export function fitTo(box, { padding, ...options }) {
 export const hover = (features) => setData('hover', features && { type: 'FeatureCollection', features });
 export const mark = (kind, [lon, lat]) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] }, properties: { kind } });
 
+/**
+ * A small round marker with a number or a letter that stays where it is put and can be
+ * clicked: where a stage begins. Returns the marker's remove().
+ */
+export function badge(text, [lon, lat], { title, onClick, current = false }) {
+  const element = document.createElement('button');
+  element.type = 'button';
+  element.className = 'badge';
+  element.textContent = text;
+  element.title = title;
+  element.setAttribute('aria-label', title);
+  if (current) element.setAttribute('aria-current', 'true');
+  element.addEventListener('click', (event) => { event.stopPropagation(); onClick(); });
+  const marker = new maplibregl.Marker({ element }).setLngLat([lon, lat]).addTo(map);
+  return () => marker.remove();
+}
+
 /** A round marker with a letter, for the stops of a route. */
 export function pin(letter, onMoved) {
   const element = document.createElement('div');

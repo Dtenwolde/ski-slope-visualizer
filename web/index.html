@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Swiss ski runs</title>
-<meta name="description" content="Every ski run, lift and ski area in Switzerland on a 3D map: difficulty, steepness, sun, snow, avalanche danger, and routes from lift to lift.">
+<title>Swiss slopes and trails</title>
+<meta name="description" content="Switzerland's ski runs, cycling routes, mountain bike routes and hiking trails on a 3D map: difficulty, steepness, snow, weather, and routes from A to B.">
 <link rel="icon" type="image/svg+xml" href="logo.svg">
 <!-- On a phone's home screen the page opens like an app, and without a connection (sw.js). -->
 <link rel="manifest" href="app.webmanifest">
@@ -12,9 +12,9 @@
 <meta name="theme-color" content="#ffffff">
 <!-- What a link to the page looks like where it is shared. -->
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="Swiss ski runs">
-<meta property="og:title" content="Swiss ski runs">
-<meta property="og:description" content="Every ski run, lift and ski area in Switzerland on a 3D map: difficulty, steepness, sun, snow, avalanche danger, and routes from lift to lift.">
+<meta property="og:site_name" content="Swiss slopes and trails">
+<meta property="og:title" content="Swiss slopes and trails">
+<meta property="og:description" content="Switzerland's ski runs, cycling routes, mountain bike routes and hiking trails on a 3D map: difficulty, steepness, snow, weather, and routes from A to B.">
 <meta property="og:url" content="https://dtenwolde.github.io/ski-slope-visualizer/">
 <meta property="og:image" content="https://dtenwolde.github.io/ski-slope-visualizer/preview.jpg">
 <meta property="og:image:width" content="1200">
@@ -25,15 +25,11 @@
 <link rel="stylesheet" crossorigin href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.2/dist/maplibre-gl.css">
 <link rel="stylesheet" href="style.css">
 <!-- The modules the page starts with, asked for at once: without this a browser finds them
-     one round of requests at a time. scripts/preload.mjs writes the list (npm run preload). -->
+     one round of requests at a time. The page's own are listed; the script adds those of the
+     mode the address asks for. scripts/preload.mjs writes both (npm run preload). -->
 <!-- preload -->
-<link rel="modulepreload" href="js/core/chart.js">
 <link rel="modulepreload" href="js/core/console.js">
 <link rel="modulepreload" href="js/core/db.js">
-<link rel="modulepreload" href="js/core/files.js">
-<link rel="modulepreload" href="js/core/forecast.js">
-<link rel="modulepreload" href="js/core/gpx.js">
-<link rel="modulepreload" href="js/core/later.js">
 <link rel="modulepreload" href="js/core/layout.js">
 <link rel="modulepreload" href="js/core/map.js">
 <link rel="modulepreload" href="js/core/offline.js">
@@ -41,29 +37,20 @@
 <link rel="modulepreload" href="js/core/pointer.js">
 <link rel="modulepreload" href="js/core/search.js">
 <link rel="modulepreload" href="js/core/status.js">
-<link rel="modulepreload" href="js/core/sun.js">
 <link rel="modulepreload" href="js/core/url.js">
 <link rel="modulepreload" href="js/core/util.js">
 <link rel="modulepreload" href="js/main.js">
 <link rel="modulepreload" href="js/modes.js">
-<link rel="modulepreload" href="js/modes/ski/areas.js">
-<link rel="modulepreload" href="js/modes/ski/colourings.js">
-<link rel="modulepreload" href="js/modes/ski/danger.js">
-<link rel="modulepreload" href="js/modes/ski/examples.js">
-<link rel="modulepreload" href="js/modes/ski/index.js">
-<link rel="modulepreload" href="js/modes/ski/layers.js">
-<link rel="modulepreload" href="js/modes/ski/legs.js">
-<link rel="modulepreload" href="js/modes/ski/panel.js">
-<link rel="modulepreload" href="js/modes/ski/piste.js">
-<link rel="modulepreload" href="js/modes/ski/pointer.js">
-<link rel="modulepreload" href="js/modes/ski/route-view.js">
-<link rel="modulepreload" href="js/modes/ski/routing.js">
-<link rel="modulepreload" href="js/modes/ski/run-card.js">
-<link rel="modulepreload" href="js/modes/ski/runs.js">
-<link rel="modulepreload" href="js/modes/ski/search.js">
-<link rel="modulepreload" href="js/modes/ski/state.js">
-<link rel="modulepreload" href="js/modes/ski/tables.js">
-<link rel="modulepreload" href="js/modes/ski/weather.js">
+<script>
+// The modules of the mode the address asks for; of the first mode if it asks for none, as js/modes.js has it.
+(() => {
+  const modules = {"ski":["core/chart.js","core/files.js","core/forecast.js","core/gpx.js","core/later.js","core/stops.js","core/sun.js","core/way.js","modes/ski/areas.js","modes/ski/colourings.js","modes/ski/danger.js","modes/ski/examples.js","modes/ski/index.js","modes/ski/layers.js","modes/ski/legs.js","modes/ski/panel.js","modes/ski/piste.js","modes/ski/pointer.js","modes/ski/route-view.js","modes/ski/routing.js","modes/ski/run-card.js","modes/ski/runs.js","modes/ski/search.js","modes/ski/state.js","modes/ski/tables.js","modes/ski/weather.js"],"cycling":["core/chart.js","core/files.js","core/forecast.js","core/gpx.js","core/later.js","core/stops.js","core/way.js","kits/routes/cells.js","kits/routes/classes.js","kits/routes/colourings.js","kits/routes/config.js","kits/routes/examples.js","kits/routes/layers.js","kits/routes/mode.js","kits/routes/network.js","kits/routes/outlook.js","kits/routes/panel.js","kits/routes/plan.js","kits/routes/pointer.js","kits/routes/routes-view.js","kits/routes/routing.js","kits/routes/search.js","kits/routes/state.js","kits/routes/tables.js","kits/routes/trail.js","kits/routes/ways.js","kits/routes/wider.js","modes/cycling/index.js"],"mtb":["core/chart.js","core/files.js","core/forecast.js","core/gpx.js","core/later.js","core/stops.js","core/way.js","kits/routes/cells.js","kits/routes/classes.js","kits/routes/colourings.js","kits/routes/config.js","kits/routes/examples.js","kits/routes/layers.js","kits/routes/mode.js","kits/routes/network.js","kits/routes/outlook.js","kits/routes/panel.js","kits/routes/plan.js","kits/routes/pointer.js","kits/routes/routes-view.js","kits/routes/routing.js","kits/routes/search.js","kits/routes/state.js","kits/routes/tables.js","kits/routes/trail.js","kits/routes/ways.js","kits/routes/wider.js","modes/mtb/index.js"],"hiking":["core/chart.js","core/files.js","core/forecast.js","core/gpx.js","core/later.js","core/stops.js","core/way.js","kits/routes/cells.js","kits/routes/classes.js","kits/routes/colourings.js","kits/routes/config.js","kits/routes/examples.js","kits/routes/layers.js","kits/routes/mode.js","kits/routes/network.js","kits/routes/outlook.js","kits/routes/panel.js","kits/routes/plan.js","kits/routes/pointer.js","kits/routes/routes-view.js","kits/routes/routing.js","kits/routes/search.js","kits/routes/state.js","kits/routes/tables.js","kits/routes/trail.js","kits/routes/ways.js","kits/routes/wider.js","modes/hiking/index.js"]};
+  const asked = /(?:^#|&)mode=([^&]*)/.exec(location.hash)?.[1];
+  for (const file of Object.hasOwn(modules, asked ?? '') ? modules[asked] : Object.values(modules)[0]) {
+    document.head.append(Object.assign(document.createElement('link'), { rel: 'modulepreload', href: `js/${file}` }));
+  }
+})();
+</script>
 <!-- /preload -->
 </head>
 <body>
@@ -73,7 +60,7 @@
       <img src="logo.svg" width="36" height="36" alt="">
       <!-- The title and the search box's words are the mode's; these are the default mode's, until the script has run. -->
       <h1 id="title">Swiss ski runs</h1>
-      <button id="copy-link" type="button" title="Copies an address that opens this same view: area, colouring, run, route and camera">Copy link</button>
+      <button id="copy-link" type="button" title="Copies an address that opens this same view">Copy link</button>
       <!-- Under the title on a wide screen; in its place, between the logo and the button, on a phone. -->
       <div id="search-box">
         <input id="search" type="search" placeholder="Search a ski area or a run" autocomplete="off" spellcheck="false"

@@ -45,7 +45,7 @@ const onScreen = (page, lon, lat) => page.evaluate(([x, y]) => {
   const p = skiApp.map.project([x, y]), r = document.getElementById('map').getBoundingClientRect();
   return { x: r.left + p.x, y: r.top + p.y };
 }, [lon, lat]);
-const settle = (page) => page.evaluate(() => new Promise((done) => (skiApp.map.isMoving() ? skiApp.map.once('idle', done) : done())));
+const settle = (page) => page.evaluate(() => new Promise((done) => (skiApp.map.isMoving() ? skiApp.map.once('idle', () => done()) : done())));
 const shot = (page, name) => page.screenshot({ path: join(shots, `${name}.png`) });
 
 let failed;

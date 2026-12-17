@@ -1,6 +1,6 @@
 # Lint and unit tests, on every push and pull request. They need no data and no browser.
 # (The walk-throughs in tests/walk/ open the page in Chrome and ask the weather services
-# as a visitor would; they are run by hand: npm run smoke, phone, offline.)
+# as a visitor would; they are run by hand: npm run smoke, routes, phone, offline.)
 name: Checks
 
 on:

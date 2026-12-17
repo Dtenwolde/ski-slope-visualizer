@@ -1,121 +1,45 @@
 // The route view: stops on the map, the way through them part by part, its heights and its GPX file.
-import { $, h, fmt, metres, collection, bounds, locator, lit, counted, spell } from '../../core/util.js';
+import { $, h, fmt, metres, collection, bounds, lit, counted, spell } from '../../core/util.js';
 import { sql } from '../../core/db.js';
-import { map, setData, setVisible, pin, hover, mark, fitTo, ACCENT, CLICK } from '../../core/map.js';
+import { setData, setVisible, hover, fitTo } from '../../core/map.js';
 import { status, say, fact, firstLine } from '../../core/status.js';
 import { showView } from '../../core/panel.js';
 import { initial, cameraGiven } from '../../core/url.js';
-import { lineChart } from '../../core/chart.js';
-import { trackPoints, gpxText, download } from '../../core/gpx.js';
+import { download } from '../../core/gpx.js';
+import { stopList } from '../../core/stops.js';
+import { wayProfile, wayGpx } from '../../core/way.js';
 import { state, sync } from './state.js';
 import { late } from './tables.js';
 import { buildGraph, nearestNode, findRoute, findReach, heightsAlong, TIERS } from './routing.js';
 import { classOf, runTitle, pisteBar } from './piste.js';
 import { DANGER, DANGER_SOURCE, UNPATROLLED } from './danger.js';
 
-const MAX_STOPS = 8;
-const letter = (i) => String.fromCharCode(65 + i);
-const pins = [];
 let stationsLoaded = false;
 
-/** The button under the stops: what the next click on it, or on the map, does. */
-function drawAddStop() {
-  const count = state.stops.length;
-  const button = $('add-stop');
-  button.firstElementChild.textContent = letter(count);
-  button.lastElementChild.textContent = state.picking
-    ? `${CLICK} the map to set ${['the start', 'the end'][count] ?? 'the next stop'}`
-    : ['Add a start', 'Add an end'][count] ?? 'Add another stop';
-  button.classList.toggle('active', state.picking);
-  button.hidden = count >= MAX_STOPS;
-  $('from-here').hidden = count > 0 || !('geolocation' in navigator);
-}
-
-/** While picking, a click on the map adds a stop. */
-export async function setPicking(on) {
-  state.picking = on;
-  $('map').classList.toggle('picking', on);
-  drawAddStop();
-  if (on && !stationsLoaded) {
-    try {
-      await late.places.need();
-      setData('stations', collection(await sql(`
-        SELECT label, ST_AsGeoJSON(ST_Point(lon, lat)) AS shape FROM node WHERE label LIKE '%station)'`)));
-      stationsLoaded = true;
-    } catch (error) {
-      status(firstLine(error), true);
+// The stops: their list, their pins, and the clicks on the map that set them (core/stops.js).
+const list = stopList({
+  view: 'route', stops: state.stops,
+  nearest: async (lon, lat) => { await late.places.need(); return nearestNode(lon, lat); },
+  far: 'No lift or run within 400 m of that point.',
+  farFromHere: 'You are not within 400 m of a lift or a run on this map.',
+  // While a stop is being picked, the lift stations are on the map.
+  async picking(on) {
+    state.picking = on;
+    if (on && !stationsLoaded) {
+      try {
+        await late.places.need();
+        setData('stations', collection(await sql(`
+          SELECT label, ST_AsGeoJSON(ST_Point(lon, lat)) AS shape FROM node WHERE label LIKE '%station)'`)));
+        stationsLoaded = true;
+      } catch (error) {
+        status(firstLine(error), true);
+      }
     }
-  }
-  setVisible('stations', on);
-}
-
-function drawStops() {
-  const count = state.stops.length;
-  $('stops').replaceChildren(...state.stops.map((node, i) => h('li', {},
-    h('b', {}, letter(i)), h('span', {}, node.label),
-    h('button', { type: 'button', title: 'Take this stop out', 'aria-label': `Take stop ${letter(i)} out`, onclick: () => removeStop(i) }, '×'))));
-  state.stops.forEach((node, i) => {
-    pins[i] ??= pin(letter(i), (lon, lat) => placeStop(i, lon, lat));
-    pins[i].show(node.lon, node.lat);
-  });
-  pins.slice(count).forEach((marker) => marker.hide());
-  drawAddStop();
-  $('route-clear').hidden = count === 0;
-  if (count) $('tab-route').dataset.count = count; else delete $('tab-route').dataset.count;
-}
-
-/** Puts stop `index` at the place nearest to a point. An index one past the last stop adds one. */
-export async function placeStop(index, lon, lat, { fit = false, far = 'No lift or run within 400 m of that point.' } = {}) {
-  showView('route');
-  let node;
-  try {
-    await late.places.need();
-    node = await nearestNode(lon, lat);
-  } catch (error) {
-    $('route-result').textContent = firstLine(error);
-    return;
-  }
-  if (!node) {
-    $('route-result').textContent = far;
-    drawStops();                           // a dragged pin goes back to where it was
-    return;
-  }
-  state.stops[index] = node;
-  drawStops();
-  await setPicking(state.picking && state.stops.length === 1);   // after the start, the next click is the end
-  await updateRoute({ fit });
-}
-export const addStop = (lon, lat, options) => placeStop(state.stops.length, lon, lat, options);
-
-/** The start at the lift or run nearest to the device. The position goes no further than this tab. */
-export function startFromHere() {
-  const result = $('route-result');
-  result.textContent = 'Asking your device where you are…';
-  navigator.geolocation.getCurrentPosition(async ({ coords }) => {
-    result.textContent = '';
-    await setPicking(true);                                // the next click on the map sets the end
-    await placeStop(0, coords.longitude, coords.latitude, { far: 'You are not within 400 m of a lift or a run on this map.' });
-    const [start] = state.stops;
-    if (start) map.easeTo({ center: [start.lon, start.lat], zoom: Math.max(map.getZoom(), 13) });
-  }, (error) => {
-    result.textContent = error.code === 1                  // PERMISSION_DENIED
-      ? 'This page may not see where you are. Allow it in the browser to start from there.'
-      : 'Your device could not tell where it is.';
-  }, { enableHighAccuracy: true, timeout: 15_000, maximumAge: 10_000 });
-}
-
-export function removeStop(index) {
-  state.stops.splice(index, 1);
-  drawStops();
-  updateRoute();
-}
-
-export function clearRoute() {
-  state.stops = [];
-  drawStops();
-  setPicking(false);
-  updateRoute();
-}
+    setVisible('stations', on);
+  },
+  changed: (options) => updateRoute(options),
+});
+export const setPicking = list.setPicking, addStop = list.add, placeStop = list.place, startFromHere = list.fromHere, removeStop = list.remove, clearRoute = list.clear;
 
 const liftKind = (leg) => (leg.lift_type ?? 'lift').replaceAll('_', ' ');
 const liftName = (leg) => leg.name ?? (leg.lift_type === 'railway' ? 'Train' : 'Lift');
@@ -151,24 +75,8 @@ let routed = null;        // the route on the map, { stops, parts }, for the GPX
 /** The route that is shown, if there is one: { stops, parts }. */
 export const shownRoute = () => routed;
 
-/**
- * The route on the map as GPX: a waypoint per stop and a track per part. Every point has
- * its height, where the page knows the heights.
- */
-export function gpx() {
-  if (!routed) return null;
-  const { stops, parts } = routed;
-  // a stop is as high as the part that leaves it starts, or as the part that reaches it ends
-  const stopHeight = (i) => parts[i]?.heights?.[0]?.[0]?.[1] ?? parts[i - 1]?.heights?.at(-1)?.at(-1)?.[1] ?? null;
-  return gpxText({
-    creator: 'Swiss ski runs',
-    name: `${stops[0].label} to ${stops.at(-1).label}`,
-    stops: stops.map((stop, i) => ({ ...stop, height: stopHeight(i) })),
-    tracks: parts.map((part, i) => part.found
-      ? { name: `${stops[i].label} to ${stops[i + 1].label}`, points: trackPoints(part.hops, part.heights) }
-      : null).filter(Boolean),
-  });
-}
+/** The route on the map as GPX: a waypoint per stop and a track per part (core/way.js). */
+export const gpx = () => routed && wayGpx({ creator: 'Swiss ski runs', ...routed });
 
 /** Under a route: the itineraries on it for which the bulletin's level is 3 or more. */
 async function drawRouteDanger(parts) {
@@ -191,43 +99,10 @@ async function drawRouteDanger(parts) {
   return new Map(rows.map((row) => [row.id, row.level]));
 }
 
-/** The heights along the whole route as one chart. A point on it is a place on the map. */
-function drawRouteProfile(parts) {
-  const points = [];
-  let before = 0;
-  for (const part of parts.filter((p) => p.found && p.heights)) {
-    part.hops.forEach((hop, n) => {
-      for (const [m, z] of part.heights[n]) {
-        if (z == null) continue;
-        const last = points.at(-1);
-        if (last && last.x === before + m) continue;         // hops share their ends
-        points.push({ x: before + m, y: z, hop, share: m / (hop.length_m || 1) });
-      }
-      before += hop.length_m;
-    });
-  }
-  const box = $('route-chart');
-  box.hidden = points.length < 2;
-  if (box.hidden) { box.replaceChildren(); return; }
-  const total = points.at(-1).x;
-  const spots = new Map();                                   // hop -> where a share of it lies on the map
-  const where = ({ hop, share }) => {
-    if (!spots.has(hop)) {
-      const line = hop.shape ? JSON.parse(hop.shape) : null;
-      spots.set(hop, line?.type === 'LineString' ? locator(line.coordinates) : null);
-    }
-    return spots.get(hop)?.(share);
-  };
-  const what = (hop) => hop.kind === 'run' ? runTitle(hop) : hop.kind === 'walk' ? 'on foot' : liftName(hop);
-  lineChart(box, {
-    points, colour: ACCENT, wash: true, height: 150,
-    onPoint: (point) => { const at = point && where(point); hover(at && [mark('dot', at)]); },
-    xTicks: [{ x: 0, label: '0', anchor: 'start' }, { x: total, label: metres(total), anchor: 'end' }],
-    read: (point) => [`${fmt(point.y)} m`, `${metres(point.x)} along the route: ${what(point.hop)}`],
-    aria: `Elevation along the route, from ${fmt(points[0].y)} m to ${fmt(points.at(-1).y)} m over ${metres(total)}, `
-      + `between ${fmt(Math.min(...points.map((p) => p.y)))} m and ${fmt(Math.max(...points.map((p) => p.y)))} m.`,
-  });
-}
+/** The heights along the whole route as one chart (core/way.js). */
+const drawRouteProfile = (parts) => wayProfile($('route-chart'), parts, {
+  what: (hop) => hop.kind === 'run' ? runTitle(hop) : hop.kind === 'walk' ? 'on foot' : liftName(hop),
+});
 function downloadGpx() {
   const text = gpx();
   if (text) download(text, 'ski-route.gpx');
@@ -349,13 +224,7 @@ export async function restoreRoute() {
   const tier = TIERS.findIndex((t) => t.key === initial.tier);
   if (tier >= 0) { state.tier = tier; $('tier').value = tier; }
   // "from" and "to" are what earlier links carried
-  const places = initial.stops ?? [initial.from, initial.to].filter(Boolean).join(';');
-  for (const text of places.split(';').slice(0, MAX_STOPS)) {
-    const [lon, lat] = text.split(',').map(Number);
-    const node = Number.isFinite(lon) && Number.isFinite(lat) ? await nearestNode(lon, lat) : null;
-    if (node) state.stops.push(node);
-  }
-  drawStops();
+  await list.restore(initial.stops ?? [initial.from, initial.to].filter(Boolean).join(';'));
   if (state.stops.length) {
     showView('route');
     await updateRoute({ fit: !cameraGiven });
@@ -367,9 +236,6 @@ export async function restoreRoute() {
 export function wireRoute() {
   for (const [i, tier] of TIERS.entries()) $('tier').append(h('option', { value: i }, tier.label));
   $('tier').addEventListener('change', (event) => { state.tier = Number(event.target.value); updateRoute(); });
-  $('add-stop').addEventListener('click', () => setPicking(!state.picking));
-  $('from-here').addEventListener('click', startFromHere);
   $('route-gpx').addEventListener('click', downloadGpx);
-  $('route-clear').addEventListener('click', clearRoute);
-  drawAddStop();
+  list.wire();
 }

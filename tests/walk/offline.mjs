@@ -1,7 +1,10 @@
 // Use on the mountain: opens the page with a connection, looks at one ski area and makes
-// a route there; then cuts the connection and opens the same address again. The page has
-// to start from what the browser kept (js/core/files.js, sw.js): the engine, the tables, the
-// route, the last forecast and bulletin, and the map of the area that was looked at.
+// a route there, plans a ride in the cycling mode, and looks at the trails of one valley
+// in the hiking mode; then cuts the connection and opens the same addresses again. The
+// page has to start from what the browser kept (js/core/files.js, sw.js): the engine, the
+// tables of the mode, the route, the last forecast and bulletin, and the map of the places
+// that were looked at. In the hiking mode, whose trails come region by region: the trails
+// of the valley, and a hike over them that nobody planned while there was a connection.
 // Prints what it saw and saves screenshots.
 //   node tests/walk/offline.mjs [screenshot folder]
 // It is Chrome: it does not show what Safari on an iPhone keeps.
@@ -52,6 +55,26 @@ const seen = (page) => page.evaluate(async () => ({
   profile: document.querySelectorAll('#route-chart svg').length,
   mapComplete: skiApp.map.areTilesLoaded(),
 }));
+const ride = (page) => page.evaluate(async () => ({
+  mode: skiApp.mode, status: document.getElementById('status').textContent,
+  routes: document.querySelectorAll('#routes tbody tr').length,
+  tables: (await skiApp.sql(`SELECT table_name FROM duckdb_tables() WHERE table_name IN
+    ('route', 'edge', 'stage', 'stage_edge', 'piece', 'junction', 'place', 'profile', 'stop', 'unit') ORDER BY 1`)).map((t) => t.table_name).join(' '),
+  stops: skiApp.state.stops.map((stop) => stop.label), result: document.getElementById('route-result').textContent,
+  profile: document.querySelectorAll('#route-chart svg').length,
+  drawn: (await skiApp.map.getSource('way').getData()).features.length,
+}));
+// The hiking mode: the trails that are read region by region, and what is planned over them.
+const VALLEY = 'map=11.5/46.61/7.97';             // Grindelwald and Lauterbrunnen
+const hike = (page) => page.evaluate(async () => ({
+  mode: skiApp.mode, status: document.getElementById('status').textContent,
+  trails: (await skiApp.map.getSource('trails').getData()).features.length,
+  regions: Object.keys(skiApp.arrived).filter((name) => name.startsWith('cell-')).length,
+  graph: skiApp.state.graph,
+  stops: skiApp.state.stops.map((stop) => stop.label), result: document.getElementById('route-result').textContent,
+  profile: document.querySelectorAll('#route-chart svg').length,
+  drawn: (await skiApp.map.getSource('way').getData()).features.length,
+}));
 
 let failed;
 try {
@@ -88,6 +111,37 @@ try {
   expect(online.stops.length === 2 && /2 lifts\.$/.test(online.route) && online.forecastDays === 5, 'an area and a route to come back to');
   await page.close();
 
+  // ---- with a connection, another mode: a ride planned there
+  const cycling = await open(`${url}#mode=cycling`, lostOnline);
+  await cycling.page.evaluate(async () => {
+    const at = async (name) => (await skiApp.sql('SELECT lon, lat FROM place WHERE name = ?', [name]))[0];
+    const a = await at('Andermatt'), b = await at('Brig');
+    await skiApp.addStop(a.lon, a.lat);
+    await skiApp.addStop(b.lon, b.lat, { fit: true });
+  });
+  await cycling.page.waitForFunction(() => !document.getElementById('route-gpx').hidden && skiApp.map.loaded() && skiApp.map.areTilesLoaded(), null, { timeout: 60_000 });
+  await cycling.page.waitForTimeout(3000);
+  const rideAddress = await cycling.page.evaluate(() => location.href);
+  const rideOnline = await ride(cycling.page);
+  print('With a connection, the cycling mode', { firstPictureMs: cycling.first, ...rideOnline, kept: await kept(cycling.page) });
+  await cycling.page.screenshot({ path: join(shots, 'offline-1b-cycling-with-a-connection.png') });
+  expect(rideOnline.mode === 'cycling' && rideOnline.stops.join() === 'Andermatt,Brig' && /^[\d,.]+ km, about /.test(rideOnline.result) && rideOnline.drawn > 0,
+    'a ride to come back to in another mode');
+  await cycling.page.close();
+
+  // ---- with a connection, the hiking mode: the trails of one valley looked at, and nothing planned
+  const hiking = await open(`${url}#${VALLEY}&mode=hiking`, lostOnline);
+  await hiking.page.waitForFunction(async () => (await skiApp.map.getSource('trails').getData()).features.length > 0
+    && document.getElementById('status').textContent === '' && skiApp.map.loaded() && skiApp.map.areTilesLoaded(), null, { timeout: 60_000 });
+  await hiking.page.waitForTimeout(3000);
+  const hikeOnline = await hike(hiking.page);
+  print('With a connection, the hiking mode', { firstPictureMs: hiking.first, ...hikeOnline, kept: await kept(hiking.page) });
+  await hiking.page.screenshot({ path: join(shots, 'offline-1c-hiking-with-a-connection.png') });
+  expect(hikeOnline.mode === 'hiking' && hikeOnline.trails > 500 && hikeOnline.regions >= 1 && !hikeOnline.graph && hikeOnline.stops.length === 0,
+    'the trails of a valley to come back to, with nothing planned there');
+  expect(lostOnline.length === 0, 'with a connection no request is lost');
+  await hiking.page.close();
+
   // ---- without one: the same address
   await context.setOffline(true);
   const lost = [];
@@ -105,6 +159,35 @@ try {
   expect(offline.bulletinRegions === online.bulletinRegions, 'the bulletin is shown while it is valid');
   expect(offline.mapComplete && lost.length === 0, 'the map of the area looked at before is complete, and no request is lost');
 
+  // ---- without one, the other mode: its tables are kept apart from the first mode's
+  const lostRiding = [];
+  const riding = await open(rideAddress, lostRiding);
+  await riding.page.waitForFunction(() => !document.getElementById('route-gpx').hidden, null, { timeout: 60_000 });
+  await riding.page.waitForTimeout(4000);
+  const rideOffline = { ...(await ride(riding.page)), mapComplete: await riding.page.evaluate(() => skiApp.map.areTilesLoaded()) };
+  print('Without a connection, the cycling mode', { firstPictureMs: riding.first, ...rideOffline, requestsLost: count(lostRiding) });
+  await riding.page.screenshot({ path: join(shots, 'offline-2b-cycling-without-a-connection.png') });
+  expect(rideOffline.mode === 'cycling' && rideOffline.status.startsWith('No connection.'), 'the other mode opens without a connection, and says so');
+  expect(rideOffline.tables === rideOnline.tables && rideOffline.routes === rideOnline.routes && rideOffline.routes > 100, 'its tables are read and its routes listed');
+  expect(rideOffline.stops.join() === rideOnline.stops.join() && rideOffline.result === rideOnline.result && rideOffline.profile === 1 && rideOffline.drawn === rideOnline.drawn,
+    'the ride is found again, with its profile');
+  expect(rideOffline.mapComplete && lostRiding.length === 0, 'the map of the ride is complete, and no request is lost');
+  await riding.page.close();
+
+  // ---- without one, the hiking mode: the trails of the valley, and a hike there for the first time
+  const lostHiking = [];
+  const walking = await open(`${url}#${VALLEY}&mode=hiking&tab=plan&stops=8.03387%2C46.62449%3B7.90769%2C46.59817`, lostHiking);
+  await walking.page.waitForFunction(() => !document.getElementById('route-gpx').hidden, null, { timeout: 60_000 });
+  await walking.page.waitForTimeout(4000);
+  const hikeOffline = { ...(await hike(walking.page)), mapComplete: await walking.page.evaluate(() => skiApp.map.areTilesLoaded()) };
+  print('Without a connection, the hiking mode', { firstPictureMs: walking.first, ...hikeOffline, requestsLost: count(lostHiking) });
+  await walking.page.screenshot({ path: join(shots, 'offline-2c-hiking-without-a-connection.png') });
+  expect(hikeOffline.mode === 'hiking' && hikeOffline.status.startsWith('No connection.') && hikeOffline.trails === hikeOnline.trails,
+    'the hiking mode opens without a connection, with the trails of the valley looked at before');
+  expect(hikeOffline.graph && hikeOffline.stops.join() === 'Grindelwald,Lauterbrunnen' && /^[\d,.]+ km, about /.test(hikeOffline.result) && hikeOffline.profile === 1 && hikeOffline.drawn > 0,
+    'and a hike is planned there, though none was while there was a connection');
+  expect(hikeOffline.mapComplete && lostHiking.length === 0, 'the map of the valley is complete, and no request is lost');
+
   // ---- a place never looked at: no base map there, but the runs and lifts are the page's own
   const before = problems.length;                 // the map tiles that are missing there are no fault
   const elsewhere = await again.page.evaluate(async () => {
@@ -115,6 +198,25 @@ try {
   print('A place never looked at', { ...elsewhere, tilesMissing: lost.length });
   await again.page.screenshot({ path: join(shots, 'offline-3-a-place-never-looked-at.png') });
   expect(elsewhere.runsOnScreen > 50 && lost.length > 0, 'where the map was never looked at, the runs are still drawn');
+
+  // ---- in the hiking mode, a valley never looked at: its trails were never read
+  const unread = await walking.page.evaluate(async () => {
+    skiApp.map.jumpTo({ center: [10.3, 46.8], zoom: 12, pitch: 0, bearing: 0 });        // around Scuol
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    return { status: document.getElementById('status').textContent.replace(/\s+/g, ' '), trails: (await skiApp.map.getSource('trails').getData()).features.length,
+      numberedOnScreen: skiApp.map.queryRenderedFeatures({ layers: ['net-hit'] }).length, statsOf: document.getElementById('stats-of').textContent };
+  });
+  unread.stop = await walking.page.evaluate(async () => {
+    await skiApp.clearPlan();
+    await skiApp.addStop(10.3, 46.8);
+    return { stops: skiApp.state.stops.length, said: document.getElementById('route-result').textContent };
+  });
+  print('A valley never looked at, in the hiking mode', unread);
+  await walking.page.screenshot({ path: join(shots, 'offline-3b-a-valley-never-looked-at.png') });
+  expect(/Not every signposted trail here could be read without a connection\./.test(unread.status) && unread.trails === 0 && unread.numberedOnScreen > 5 && /^The numbered routes in view/.test(unread.statsOf),
+    'where the trails were never read the page says so, and shows the numbered routes, which it has whole');
+  expect(unread.stop.stops === 0 && /have not been read on this device yet/.test(unread.stop.said), 'and a stop cannot be set there, which the plan says in words of its own');
+  await walking.page.close();
 
   const quiet = problems.slice(0, before);
   if (quiet.length) print('Problems in the browser', [...new Set(quiet)].join('\n'));

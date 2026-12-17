@@ -3,7 +3,7 @@
 // the page has asked for once is kept.
 //
 //   this site's own files      the newest the network gives within three seconds, else the copy kept
-//   data/<mode>/*.parquet      not handled here: js/core/files.js keeps them by the hash of their content
+//   data/…/*.parquet           not handled here: js/core/files.js keeps them by the hash of their content
 //   the map library, DuckDB    kept for good: their addresses carry their version
 //   map style and tile lists   the newest, else the copy kept
 //   map tiles, fonts, symbols  kept as they are looked at, the oldest dropped beyond MAX_TILES
@@ -22,7 +22,7 @@ const isMap = (host) => host === 'tiles.mapterhorn.com' || /^vectortiles\d*\.geo
 /** How a request is answered: { cache, newest } or null to leave it to the browser. */
 function rule(url) {
   if (url.origin === scope.origin) {
-    if (!url.pathname.startsWith(scope.pathname) || /\/data\/([^/]+\/)?[^/]+\.parquet$/.test(url.pathname)) return null;
+    if (!url.pathname.startsWith(scope.pathname) || /\/data\/([^/]+\/)*[^/]+\.parquet$/.test(url.pathname)) return null;
     return { cache: SHELL, newest: true };
   }
   if (['cdn.jsdelivr.net', 'extensions.duckdb.org', 'community-extensions.duckdb.org'].includes(url.hostname)) return { cache: LIBS };

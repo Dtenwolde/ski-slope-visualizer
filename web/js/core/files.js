@@ -6,17 +6,19 @@
 // after each daily build, though on most days only a file or two have changed. Each
 // mode has a folder data/<mode>/ with a manifest.json that lists every file with a hash
 // of its bytes (scripts/<mode>/export.sql). The page asks for that short list on every
-// visit, and for a file only if it does not hold one with that hash already.
+// visit, and for a file only if it does not hold one with that hash already. A folder
+// inside a mode's folder (data/<mode>/<more>/) is a folder of its own, with its own list.
 const STORE = 'ski-data';                 // one store for every mode; "ski-" because the origin is shared with other sites
 const hex = (buffer) => [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 
 /**
- * The files of one mode, in data/<folder>/. Returns
+ * The files of one folder, data/<folder>/: a mode's, or one inside a mode's. Returns
  *   ahead(name)  starts fetching <name>.parquet, for a file that will be wanted soon
  *   file(name)   its bytes, for one use
  *   arrived      how each file came: { name: { bytes, kept } }
+ * `arrived` may be given: a folder inside a mode's then adds to the mode's list.
  */
-export function dataFiles(folder) {
+export function dataFiles(folder, arrived = {}) {
   const root = new URL('data/', location.href);
   const base = new URL(`${folder}/`, root);
 
@@ -31,17 +33,16 @@ export function dataFiles(folder) {
 
   const address = (entry) => new URL(`${entry.file}?v=${entry.hash}`, base).href;
 
-  // What is held of this mode's files that have changed since goes; so do files from
-  // before the modes had a folder each. What other modes hold is theirs to look after.
+  // What is held of this folder's files that have changed since goes; so do files from
+  // before the modes had a folder each. What other folders hold is theirs to look after:
+  // other modes', and folders inside this one.
   Promise.all([listed, store]).then(async ([list, kept]) => {
     if (!kept) return;
     const current = new Set([...list.values()].map(address));
-    const old = (url) => url.startsWith(base.href) ? !current.has(url)
-      : url.startsWith(root.href) && !url.slice(root.href.length).includes('/');
+    const straightIn = (url, within) => url.startsWith(within.href) && !url.slice(within.href.length).includes('/');
+    const old = (url) => straightIn(url, base) ? !current.has(url) : straightIn(url, root);
     for (const request of await kept.keys()) if (old(request.url)) kept.delete(request);
   }).catch(() => {});
-
-  const arrived = {};
 
   async function fetched(name) {
     const entry = (await listed)?.get(`${name}.parquet`);

@@ -28,8 +28,15 @@
 //
 // To add a mode: a folder js/modes/<id>/ whose index.js exports such an object, a line
 // here, and a build that writes data/<id>/ (scripts/<id>/). core/ never names a mode.
+//
+// Modes of one kind share their code in js/kits/<kind>/: the cycling, the mountain bike
+// and the hiking mode are all kits/routes/ with a few words of their own. A kit builds on core/
+// and on nothing else, and names no mode.
 export const MODES = {
   ski: { label: 'Ski', load: () => import('./modes/ski/index.js') },
+  cycling: { label: 'Cycling', load: () => import('./modes/cycling/index.js') },
+  mtb: { label: 'Mountain bike', load: () => import('./modes/mtb/index.js') },
+  hiking: { label: 'Hiking', load: () => import('./modes/hiking/index.js') },
 };
 
 export const DEFAULT = Object.keys(MODES)[0];

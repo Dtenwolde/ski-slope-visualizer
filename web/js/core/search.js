@@ -12,7 +12,8 @@ export function initSearch(find) {
   const list = $('search-results'), box = $('search');
 
   async function search(text) {
-    if (text.trim().length < 2) { list.hidden = true; return; }
+    // two letters at least; one digit is enough, for what goes by a number
+    if (text.trim().length < 2 && !/^\d$/.test(text.trim())) { list.hidden = true; return; }
     const { found, none } = await find(text.trim());
     if (box.value !== text) return;       // a later keystroke is already on its way
     const pick = (action) => () => { list.hidden = true; box.value = ''; action(); };

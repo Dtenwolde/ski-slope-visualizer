@@ -479,19 +479,12 @@ try {
   expect(oldLink.stops.length === 2 && oldLink.stops[0] === route.stops[0] && oldLink.stops[1] === route.stops[2], 'an address with from and to still opens');
   expect(oldLink.view === 'route' && oldLink.mode === 'difficulty', 'an old address lands on the route, with the default colouring');
 
-  // ---- two modes. The page has one for now, so its list is given a second entry here, which
-  // opens the ski mode's own code under another name: enough to see the switch, the address
-  // and the fresh start work. (The forecast is not asked for: three more visits would be.)
-  const two = await open(`${url}#map=11.5/46.0/7.75/0/40&mode=steepness`, { prepare: async (page) => {
-    await page.route(/\/js\/modes\.js$/, async (route) => {
-      const response = await route.fetch();
-      const list = (await response.text()).replace(/(\n {2}ski: \{[^\n]*\},)/, "$1\n  second: { label: 'Second', load: () => import('./modes/ski/index.js') },");
-      await route.fulfill({ response, body: list });
-    });
-    await page.route(/api\.open-meteo\.com/, (route) => route.abort('aborted'));
-  } });
+  // ---- the modes. The switch opens another mode on the same part of the map, and what one
+  // mode keeps in the address means nothing to the next. (The other modes have a walk-through
+  // of their own, tests/walk/routes.mjs. The forecast is not asked for: three more visits would be.)
+  const two = await open(`${url}#map=11.5/46.0/7.75/0/40&mode=steepness`, { prepare: (page) => page.route(/api\.open-meteo\.com/, (route) => route.abort('aborted')) });
   const inMode = (page) => page.evaluate(() => ({
-    mode: skiApp.mode, colouring: skiApp.state.colouring, area: skiApp.state.area?.name ?? null,
+    mode: skiApp.mode, title: document.title, colouring: skiApp.state.colouring, area: skiApp.state.area?.name ?? null,
     offered: [...document.querySelectorAll('#mode-switch button')].map((button) => button.textContent),
     shown: !document.getElementById('mode-switch').hidden, chosen: document.querySelector('#mode-switch [aria-checked=true]')?.textContent,
     camera: /map=[^&]*/.exec(location.hash)?.[0], address: location.hash.slice(1).replace(/map=[^&]*&?/, ''),
@@ -505,20 +498,20 @@ try {
     await skiApp.selectArea(area.id, { fly: false });
   });
   const before = await inMode(two);
-  await switchTo(two, 'Second', 'second');
-  const other = await inMode(two);
-  const otherRuns = await two.evaluate(async () => (await skiApp.map.getSource('runs').getData()).features.length);
+  await switchTo(two, 'Cycling', 'cycling');
+  const other = { ...(await inMode(two)), routes: await two.locator('#routes tbody tr').count(), tabs: await rows(two, '#tabs button') };
   await switchTo(two, 'Ski', 'ski');
-  const back = await inMode(two);
-  print('Two modes', { before, other: { ...other, runsDrawn: otherRuns }, back });
+  const back = { ...(await inMode(two)), runs: await two.evaluate(async () => (await skiApp.map.getSource('runs').getData()).features.length) };
+  print('The modes', { before, other, back });
   expect(before.mode === 'ski' && before.colouring === 'steepness', 'an address from before there were modes opens the first mode, with its colouring');
-  expect(before.shown && before.offered.join() === 'Ski,Second' && before.chosen === 'Ski', 'with two modes there is a switch, on the one that is open');
+  expect(before.shown && before.offered.join() === 'Ski,Cycling,Mountain bike,Hiking' && before.chosen === 'Ski', 'there is a switch between the modes, on the one that is open');
   expect(/colour=steepness/.test(before.address) && /area=/.test(before.address) && !/mode=/.test(before.address), 'the first mode is not named in the address');
-  expect(other.mode === 'second' && other.chosen === 'Second' && other.address === 'mode=second', 'the switch opens the other mode, and the address names it');
-  expect(other.camera === before.camera && other.area === null && other.colouring === 'difficulty' && otherRuns > 9000,
-    'the other mode starts afresh on the same part of the map');
-  expect(back.mode === 'ski' && back.chosen === 'Ski' && back.address === '' && back.camera === before.camera, 'and back again');
-  expect(!(await page.evaluate(() => !document.getElementById('mode-switch').hidden)), 'with one mode there is no switch');
+  expect(other.mode === 'cycling' && other.chosen === 'Cycling' && other.address === 'mode=cycling' && other.title === 'Swiss cycling routes',
+    'the switch opens the other mode, and the address names it and nothing of the first');
+  expect(other.camera === before.camera && other.area === null && other.routes > 100 && other.tabs.join() === 'Routes,Network,Plan',
+    'the other mode opens on the same part of the map, with its own panel');
+  expect(back.mode === 'ski' && back.chosen === 'Ski' && back.address === '' && back.camera === before.camera && back.title === 'Swiss ski runs'
+    && back.area === null && back.colouring === 'difficulty' && back.runs > 6000, 'and back again, afresh');
   await two.close();
 
   // ---- an itinerary against the avalanche bulletin. Today's levels are what they are, so one

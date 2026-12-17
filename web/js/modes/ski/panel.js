@@ -1,7 +1,7 @@
 // What the ski mode puts into the page (core/panel.js). Markup only: the modules of the
 // views fill it and wire it up.
 const AREAS = `<div id="area-list">
-  <table id="areas">
+  <table id="areas" class="list">
     <thead><tr>
       <th data-sort="name" title="Sort by name">Area</th>
       <th data-sort="km" title="Kilometres of downhill runs">km</th>
