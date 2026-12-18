@@ -152,6 +152,21 @@ try {
   // ---- the avalanche layer; a tap on a region says what it is
   await page.evaluate(() => { document.getElementById('app').style.removeProperty('--map-height'); skiApp.clearRoute(); });
   await page.locator('#layers-toggle').tap();
+  // the basemaps are offered here too, and fit the map
+  const bases = await page.evaluate(() => {
+    const card = document.getElementById('layers').getBoundingClientRect(), map = document.getElementById('map').getBoundingClientRect();
+    return { offered: [...document.querySelectorAll('#base button')].map((button) => button.textContent).join(),
+             heights: [...document.querySelectorAll('#base button')].map((button) => Math.round(button.getBoundingClientRect().height)),
+             inside: card.left >= map.left && card.right <= map.right && card.bottom <= map.bottom, width: Math.round(card.width) };
+  });
+  await page.locator('#base button', { hasText: 'Satellite' }).tap();
+  await page.waitForTimeout(1500);
+  await shot(page, 'phone-5b-satellite');
+  const onPhoto = await page.evaluate(() => ({ chosen: document.querySelector('#base [aria-checked=true]').textContent, shown: skiApp.map.getLayoutProperty('base-satellite', 'visibility') }));
+  await page.locator('#base button', { hasText: 'Map' }).tap();
+  print('Basemaps on the phone', { ...bases, ...onPhoto });
+  expect(bases.offered === 'Map,Satellite,Topo' && bases.inside && Math.min(...bases.heights) >= 34, 'the basemaps are offered behind "Layers", big enough for a finger, within the map');
+  expect(onPhoto.chosen === 'Satellite' && onPhoto.shown === 'visible', 'a tap puts the aerial photos under the runs');
   await page.locator('#layer-snow').tap();
   await page.locator('#layer-danger').tap();
   await page.locator('#layers-toggle').tap();

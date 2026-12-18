@@ -514,6 +514,84 @@ try {
     && back.area === null && back.colouring === 'difficulty' && back.runs > 6000, 'and back again, afresh');
   await two.close();
 
+  // ---- the basemap: the map, aerial photos or the national map under the lines. The choice
+  // is in the address, goes along to another mode and is remembered for the next visit.
+  const based = await browser.newContext({ viewport: VIEWPORT, serviceWorkers: 'block' });
+  await based.route(/api\.open-meteo\.com/, (route) => route.abort('aborted'));
+  const pictures = [];                                   // which of swisstopo's pictures were asked for
+  based.on('request', (request) => {
+    const at = new URL(request.url());
+    if (at.hostname === 'wmts.geo.admin.ch') pictures.push(at.pathname.split('/')[2]);
+  });
+  const asked = () => [...new Set(pictures.splice(0))].join();
+  const underneath = (page) => page.evaluate(async () => {
+    const map = skiApp.map;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    for (let i = 0; i < 120 && !map.areTilesLoaded(); i++) await new Promise((resolve) => setTimeout(resolve, 250));
+    const style = map.getStyle();
+    const shown = style.layers.filter((layer) => (layer.layout?.visibility ?? 'visible') === 'visible');
+    const ofTheMap = shown.filter((layer) => style.sources[layer.source]?.type === 'vector');
+    const names = ofTheMap.filter((layer) => layer.type === 'symbol');
+    return {
+      chosen: document.querySelector('#base [aria-checked=true]').textContent,
+      pictures: shown.filter((layer) => layer.type === 'raster').map((layer) => layer.id).join(),
+      shapes: ofTheMap.length - names.length, names: names.length,
+      white: names.filter((layer) => layer.paint?.['text-color'] === 'rgba(255, 255, 250, 1)').length,
+      // the zoom levels of the national map's tiles in view (MapLibre's own bookkeeping; null if it has moved)
+      levels: map.style.tileManagers?.['base-topo']?.getVisibleCoordinates?.().map((tile) => tile.overscaledZ).filter((z, i, all) => all.indexOf(z) === i).join() ?? null,
+      credited: /© swisstopo/.test(document.querySelector('.maplibregl-ctrl-attrib-inner').textContent),
+      runsOnScreen: map.queryRenderedFeatures({ layers: ['run-hit', 'net-hit'].filter((id) => map.getLayer(id)) }).length > 0,
+      address: location.hash.slice(1).replace(/map=[^&]*&?/, ''),
+    };
+  });
+  const choose = async (page, label) => {
+    if (!(await page.locator('#layers-list').isVisible())) await page.click('#layers-toggle');
+    await page.locator('#base button', { hasText: label }).click();
+    return underneath(page);
+  };
+  // zoom 12.5 over mountains: where MapLibre would by itself mix two zoom levels of tiles
+  const three = await open(`${url}#map=12.5/46.0/7.75`, { context: based });
+  const plain = { ...(await underneath(three)), asked: asked() };
+  const photo = { ...(await choose(three, 'Satellite')), asked: asked() };
+  await shot(three, '12-basemap-satellite');
+  const drawn = { ...(await choose(three, 'Topo')), asked: asked() };
+  await shot(three, '12-basemap-topo');
+  await three.evaluate(() => skiApp.map.jumpTo({ pitch: 60 }));
+  const tilted = { ...(await underneath(three)), asked: asked() };
+  await three.evaluate(() => skiApp.map.jumpTo({ pitch: 0 }));
+  await switchTo(three, 'Hiking', 'hiking');
+  const carried = { ...(await underneath(three)), asked: asked() };
+  await three.close();
+  const next = await open(url, { context: based });
+  const remembered = { ...(await underneath(next)), asked: asked() };
+  await next.close();
+  const linked = await open(`${url}#map=12.5/46.0/7.75&base=satellite`, { context: based });
+  const fromLink = { ...(await underneath(linked)), asked: asked() };
+  const backToMap = { ...(await choose(linked, 'Map')), asked: asked() };
+  await linked.close();
+  const afterwards = await open(url, { context: based });
+  const forgotten = { ...(await underneath(afterwards)), asked: asked() };
+  await afterwards.close();
+  await based.close();
+  print('The basemap', { plain, photo, drawn, tilted, carried, remembered, fromLink, backToMap, forgotten });
+  expect(plain.chosen === 'Map' && plain.pictures === '' && plain.shapes > 30 && plain.names > 10 && plain.white === 0 && plain.asked === '' && plain.address === '',
+    'the page opens on the plain map, and asks for no picture');
+  expect(photo.chosen === 'Satellite' && photo.pictures === 'base-satellite' && photo.shapes === 0 && photo.names > 10 && photo.white >= photo.names - 1
+    && photo.asked === 'ch.swisstopo.swissimage' && photo.address === 'base=satellite' && photo.credited && photo.runsOnScreen,
+    'aerial photos take the place of the map, its place names stay in white, the runs stay, and the address says so');
+  expect(drawn.chosen === 'Topo' && drawn.pictures === 'base-topo' && drawn.shapes === 0 && drawn.names === 0
+    && drawn.asked === 'ch.swisstopo.pixelkarte-farbe-winter' && drawn.address === 'base=topo' && drawn.credited && drawn.runsOnScreen,
+    'the national map takes its place, in the winter edition for skiing, with its own names');
+  expect(drawn.levels === null || !drawn.levels.includes(','), 'seen from above, the national map is of one zoom level: no seams');
+  expect(tilted.levels === null || tilted.levels.includes(','), 'tilted, it is finer close by than far off');
+  expect(carried.chosen === 'Topo' && carried.pictures === 'base-topo' && carried.asked === 'ch.swisstopo.pixelkarte-farbe' && carried.address === 'mode=hiking&base=topo' && carried.runsOnScreen,
+    'the choice goes along to another mode, where the national map is the ordinary edition');
+  expect(remembered.chosen === 'Topo' && remembered.pictures === 'base-topo' && remembered.address === 'base=topo', 'the choice made by hand is remembered on the next visit');
+  expect(fromLink.chosen === 'Satellite' && fromLink.pictures === 'base-satellite' && fromLink.address === 'base=satellite', 'an address that names a basemap opens on that one');
+  expect(backToMap.chosen === 'Map' && backToMap.pictures === '' && backToMap.shapes === plain.shapes && backToMap.names === plain.names && backToMap.white === 0 && backToMap.address === '',
+    'back on the map, it is as it was');
+  expect(forgotten.chosen === 'Map' && forgotten.asked === '' && forgotten.address === '', 'and that is remembered too');
+
   // ---- an itinerary against the avalanche bulletin. Today's levels are what they are, so one
   // region is given level 4 above 1,500 m; then above 4,500 m, which no run reaches.
   const snowy = await open(url);

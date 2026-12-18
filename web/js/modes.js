@@ -14,6 +14,7 @@
 //                 credits   the panel's last line: where the data comes from
 //                 tables    the tables it makes, for the SQL console's placeholder
 //   credits     for the map's ⓘ: what it fetches besides the shapes on the map
+//   winter      true where the national map is to be the winter edition, with ski routes (optional)
 //   examples    [{ label, text }] for the SQL console; text is SQL, or an async function that returns some
 //   mount()     the markup is in the page: wire it up. Nothing can be queried yet.
 //   read()      the engine is ready, the map perhaps not yet: read the tables the first

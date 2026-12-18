@@ -28,9 +28,11 @@ test('a name that is no mode opens the default one: so does an address from befo
   for (const id of Object.keys(MODES)) assert.equal(chosen(id), id);
 });
 
-test('nothing is written before the mode has said what it shows', () => {
+test('until the mode has said what it shows, what the address was opened with stays', () => {
+  keep('sql', null);
+  assert.equal(written.length, 0, 'nothing to say: nothing written');
   keep('sql', 'SELECT 1');
-  assert.equal(written.length, 0);
+  assert.equal(written.at(-1), '#map=12/46.02/7.75/0/50&area=abc&where=downhill%20AND%20lit&mode=steepness&sql=SELECT%201');
   writeState({ tab: 'runs', colour: 'sun' });
   assert.equal(written.at(-1), '#map=12/46.02/7.75/0/50&tab=runs&colour=sun&sql=SELECT%201');
 });
@@ -50,4 +52,16 @@ test('another mode opens on the same part of the map, with nothing else carried 
   location.hash = '#map=9/46.5/8/10/30&area=abc&colour=sun&sql=x';
   assert.equal(fragmentFor('other'), 'map=9/46.5/8/10/30&mode=other');
   assert.equal(fragmentFor(null), 'map=9/46.5/8/10/30');
+});
+
+test('what the page keeps for every mode goes along to another one, and is written like the rest', () => {
+  location.hash = '#map=9/46.5/8/10/30&area=abc';
+  keep('base', 'topo', { everyMode: true });
+  assert.equal(written.at(-1), '#map=9/46.5/8/10/30&base=topo');
+  assert.equal(fragmentFor('other'), 'map=9/46.5/8/10/30&mode=other&base=topo');
+  keep('sql', 'SELECT 2');
+  assert.equal(fragmentFor(null), 'map=9/46.5/8/10/30&base=topo');
+  keep('base', null, { everyMode: true });
+  assert.equal(fragmentFor('other'), 'map=9/46.5/8/10/30&mode=other');
+  keep('sql', null);
 });

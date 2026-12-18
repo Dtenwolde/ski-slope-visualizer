@@ -10,17 +10,19 @@
 //   the map library, DuckDB    kept for good: their addresses carry their version
 //   map style and tile lists   the newest, else the copy kept
 //   map tiles, fonts, symbols  kept as they are looked at, the oldest dropped beyond MAX_TILES
+//   photos, the national map   likewise, in a store of their own: looking at them does not push the map out
 //   forecast and bulletin      the newest, else the last answer kept; the page says how old it is
 //
 // The names begin with "ski-" because every site at this origin shares one store. Change
 // the number in a name to drop what an earlier version kept.
-const SHELL = 'ski-shell-v2', LIBS = 'ski-libs-v1', MAP = 'ski-map-v1', TILES = 'ski-tiles-v1', WEATHER = 'ski-weather-v1';
+const SHELL = 'ski-shell-v2', LIBS = 'ski-libs-v1', MAP = 'ski-map-v1', TILES = 'ski-tiles-v1', PICTURES = 'ski-pictures-v1', WEATHER = 'ski-weather-v1';
 const KEPT_BY_THE_PAGE = 'ski-data';            // js/core/files.js
-const MAX_TILES = 1500;
+const MAX_TILES = 1500, MAX_PICTURES = 1500;
 const WAIT_MS = 3000;
 
 const scope = new URL(self.registration.scope);
 const isMap = (host) => host === 'tiles.mapterhorn.com' || /^vectortiles\d*\.geo\.admin\.ch$/.test(host);
+const isPicture = (host) => /^wmts\d*\.geo\.admin\.ch$/.test(host);   // js/core/base.js
 
 /** How a request is answered: { cache, newest } or null to leave it to the browser. */
 function rule(url) {
@@ -29,14 +31,15 @@ function rule(url) {
     return { cache: SHELL, newest: true };
   }
   if (['cdn.jsdelivr.net', 'extensions.duckdb.org', 'community-extensions.duckdb.org'].includes(url.hostname)) return { cache: LIBS };
-  if (isMap(url.hostname)) return url.pathname.endsWith('.json') ? { cache: MAP, newest: true } : { cache: TILES, capped: true };
+  if (isMap(url.hostname)) return url.pathname.endsWith('.json') ? { cache: MAP, newest: true } : { cache: TILES, most: MAX_TILES };
+  if (isPicture(url.hostname)) return { cache: PICTURES, most: MAX_PICTURES };
   if (['api.open-meteo.com', 'aws.slf.ch'].includes(url.hostname)) return { cache: WEATHER, newest: true, wait: 6000 };
   return null;
 }
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil((async () => {
-  const mine = [SHELL, LIBS, MAP, TILES, WEATHER, KEPT_BY_THE_PAGE];
+  const mine = [SHELL, LIBS, MAP, TILES, PICTURES, WEATHER, KEPT_BY_THE_PAGE];
   for (const name of await caches.keys()) {
     if (name.startsWith('ski-') && !mine.includes(name)) await caches.delete(name);
   }
@@ -75,14 +78,14 @@ async function newest(request, name, wait, event) {
   return held;
 }
 
-let puts = 0;
+const puts = {};                                 // how many answers each store has been given, to trim it now and then
 // The libraries that are on their way, by address: whoever asks for the same file
 // meanwhile gets a copy of that answer, and the file is fetched once. The page asks for
 // the parts of the engine ahead of the engine (the 'ahead' message), which then asks for
 // them itself.
 const coming = new Map();
-/** The copy kept, if there is one; else from the network, and kept. */
-async function kept(request, name, capped, event) {
+/** The copy kept, if there is one; else from the network, and kept. `most`: how many the store holds, if it is limited. */
+async function kept(request, name, most, event) {
   const cache = await caches.open(name);
   const held = await cache.match(request);
   if (held) return held;
@@ -92,7 +95,7 @@ async function kept(request, name, capped, event) {
     answer = fetch(request).then((response) => {
       // Only an answer that can be read is kept: one that cannot might be an error page.
       const stored = response.ok
-        ? cache.put(request, response.clone()).then(() => capped && ++puts % 100 === 0 ? trim(cache) : null).catch(() => {})
+        ? cache.put(request, response.clone()).then(() => most && (puts[name] = (puts[name] ?? 0) + 1) % 100 === 0 ? trim(cache, most) : null).catch(() => {})
         : Promise.resolve();
       event.waitUntil(stored.then(() => coming.delete(request.url)));
       return response;
@@ -103,9 +106,9 @@ async function kept(request, name, capped, event) {
   return shared ? response.clone() : response;     // a shared answer stays unread itself, so that it can be copied again
 }
 /** Tiles are kept in the order they came; the oldest go first. */
-async function trim(cache) {
+async function trim(cache, most) {
   const keys = await cache.keys();
-  for (const request of keys.slice(0, Math.max(0, keys.length - MAX_TILES))) await cache.delete(request);
+  for (const request of keys.slice(0, Math.max(0, keys.length - most))) await cache.delete(request);
 }
 
 self.addEventListener('fetch', (event) => {
@@ -113,7 +116,7 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const how = rule(new URL(request.url));
   if (!how) return;
-  event.respondWith(how.newest ? newest(request, how.cache, how.wait ?? WAIT_MS, event) : kept(request, how.cache, how.capped, event));
+  event.respondWith(how.newest ? newest(request, how.cache, how.wait ?? WAIT_MS, event) : kept(request, how.cache, how.most, event));
 });
 
 // On a first visit the page has fetched its own files before this worker answered for it.
@@ -125,7 +128,7 @@ self.addEventListener('message', (event) => {
     for (const address of event.data.urls) {
       const how = rule(new URL(address));
       if (how?.cache !== LIBS) continue;
-      event.waitUntil(kept(new Request(address), LIBS, false, event).then((response) => response.body?.cancel(), () => {}));
+      event.waitUntil(kept(new Request(address), LIBS, null, event).then((response) => response.body?.cancel(), () => {}));
     }
     return;
   }

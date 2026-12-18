@@ -5,6 +5,7 @@ import { MODES, DEFAULT, chosen } from './modes.js';
 import { initial, openedAs, keep, fragmentFor } from './core/url.js';
 import { startDuckDB, needSpatial, sql } from './core/db.js';
 import { map, mapStyled, mapLoaded, addBaseLayers, credit, setData, fitTo } from './core/map.js';
+import { addBases } from './core/base.js';
 import { status, say, fact, firstLine } from './core/status.js';
 import { mountPanel, showView } from './core/panel.js';
 import { initConsole } from './core/console.js';
@@ -58,7 +59,8 @@ try {
   wireLayout({ beforeCopy: mode.sync });
   api = { ...api, ...mode.api, arrived: mode.arrived, search, sqlConsole };
 
-  mapStyled.then(() => mark('style'));
+  // The basemap that was chosen goes on the moment the style is there: of one that is not shown, nothing is fetched.
+  mapStyled.then(() => { mark('style'); addBases({ winter: mode.winter }); });
   mapLoaded.then(() => mark('map'));
   // The first tables are read as soon as the engine is up, whether or not the map is.
   const read = engine.then(() => mode.read()).then(() => mark('tables'));

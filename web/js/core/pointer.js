@@ -14,11 +14,13 @@ function describeRow(properties) {
  * layers    the mode's layers that answer to the pointer, the one that wins first
  * describe  (hit, point) => [title, about] for a feature of one of them
  * open      (hit) => true if a click on that feature opened something
+ * opens     (hit) => true if a click on it would: the pointer turns into a hand there.
+ *           Without it, every feature of a layer that is not passive counts
  * passive   layers that say what they are but are not there to be clicked
  * picking   () => true while a click on the map means a place and not a thing
  * pick      (lon, lat) => void, the place that was clicked while picking
  */
-export function initPointer({ layers, describe, open, passive = [], picking = () => false, pick = () => {} }) {
+export function initPointer({ layers, describe, open, opens = () => true, passive = [], picking = () => false, pick = () => {} }) {
   const order = [...QUERY_LAYERS, ...layers];
   const topmost = (point) => {
     const hits = map.queryRenderedFeatures(point, { layers: order.filter((id) => map.getLayer(id)) });
@@ -39,7 +41,8 @@ export function initPointer({ layers, describe, open, passive = [], picking = ()
   };
   map.on('mousemove', (event) => {
     const hit = picking() ? null : topmost(event.point);
-    map.getCanvas().style.cursor = hit && !passive.includes(hit.layer.id) ? 'pointer' : '';
+    // a hand only where a click opens something: the tip says what the rest is
+    map.getCanvas().style.cursor = hit && !passive.includes(hit.layer.id) && (QUERY_LAYERS.includes(hit.layer.id) || opens(hit)) ? 'pointer' : '';
     showTip(hit, event.point);
   });
   map.on('mouseout', () => { tip.hidden = true; });

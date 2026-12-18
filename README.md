@@ -32,6 +32,9 @@ signposted hiking trail of the country.
   shows every signposted trail of the country (67,000 km, of which the numbered routes
   are a sixth), coloured as it is signposted: hiking trail, mountain trail or alpine
   trail. A hike is planned over all of them.
+- **Three basemaps**: behind "Layers", the map under the lines can be swisstopo's aerial
+  photos or its national map instead (the winter edition, with ski routes, while skiing).
+  The choice is part of a link and is remembered.
 - **On the mountain**: add the page to a phone's home screen and it opens without a
   connection, with the runs, the lifts, the last forecast and the map of the places you
   have looked at before; in the hiking mode with the trails of the valleys you have
@@ -94,7 +97,7 @@ skiing), and the switch above the tabs opens another on the same part of the map
 |---|---|
 | `web/js/main.js` | Starts the page: picks the mode, starts DuckDB and the map, hands over to the mode |
 | `web/js/modes.js` | The list of modes, and what a mode has to offer the page |
-| `web/js/core/` | The same in every mode: DuckDB, the data files and their cache, the map and its terrain, the panel and its tabs, search box, pointer, SQL console, charts, sun, GPX, the address, use without a connection |
+| `web/js/core/` | The same in every mode: DuckDB, the data files and their cache, the map, its basemaps and its terrain, the panel and its tabs, search box, pointer, SQL console, charts, sun, GPX, the address, use without a connection |
 | `web/js/modes/ski/` | The ski mode: its tables, layers, colourings, views (areas, runs, route), weather and routing |
 | `web/js/kits/routes/` | What modes of one kind share. This kit is a whole mode of signposted routes: its tables, layers, colourings, views (routes, network, plan) and routing; and, for a mode that has one, a wider network of every signposted way, read region by region (`wider.js`) |
 | `web/js/modes/cycling/`, `web/js/modes/mtb/`, `web/js/modes/hiking/` | Three modes made with that kit: one file each, which says what is particular to it (its words, its classes of route, gradient classes, how fast one gets on; for hiking also the categories of trail and its wider network) |
@@ -211,7 +214,7 @@ The code is under the [MIT licence](LICENSE). The data is not mine and keeps its
 | Every signposted hiking trail, its category, surface and heights | [swisstopo](https://www.swisstopo.admin.ch), the data set "swissTLM3D Wanderwege" from [data.geo.admin.ch](https://data.geo.admin.ch) | Open government data: [free to use, the source to be named](https://www.swisstopo.admin.ch/ogd-conditions) |
 | Forecast | [Open-Meteo](https://open-meteo.com/) | CC BY 4.0 |
 | Avalanche bulletin, measured snow depths | [WSL Institute for Snow and Avalanche Research SLF](https://www.slf.ch) | CC BY 4.0 |
-| Base map | [swisstopo](https://www.swisstopo.admin.ch) | Open government data |
+| Base map, aerial photos (SWISSIMAGE), national map | [swisstopo](https://www.swisstopo.admin.ch), the last two as tiles from [its map service](https://www.geo.admin.ch/en/wmts-available-services-and-data) | Open government data: free to use [within fair use](https://www.geo.admin.ch/en/general-terms-of-use-fsdi), the source to be named |
 | Terrain | [Mapterhorn](https://mapterhorn.com/attribution) | See its attribution page |
 
 The page is no substitute for the piste map, the signs on the mountain or the

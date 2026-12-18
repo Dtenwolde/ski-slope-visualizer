@@ -24,7 +24,7 @@ import { pointer } from './pointer.js';
 import { VIEWS, LAYERS, CARDS, CREDITS } from './panel.js';
 
 // The checkboxes behind "Layers", and the layers on the map that each one shows and hides.
-const TOGGLES = { lifts: ['lifts'], snow: ['snow'], danger: ['danger', 'danger-edge'] };
+const TOGGLES = { lifts: ['lift-casing', 'lifts'], snow: ['snow'], danger: ['danger', 'danger-edge'] };
 
 function wireLayers() {
   $('danger-legend').replaceChildren(...DANGER.map((d) =>
@@ -145,6 +145,7 @@ export default {
     '<a href="https://open-meteo.com/" title="Forecast">Open-Meteo</a> (CC BY 4.0)',
     '<a href="https://www.slf.ch" title="Avalanche bulletin and measured snow depths: WSL Institute for Snow and Avalanche Research SLF">SLF</a> (CC BY 4.0)',
   ],
+  winter: true,
   examples: EXAMPLES,
   mount,
   read,

@@ -139,6 +139,14 @@ try {
   await hiking.page.screenshot({ path: join(shots, 'offline-1c-hiking-with-a-connection.png') });
   expect(hikeOnline.mode === 'hiking' && hikeOnline.trails > 500 && hikeOnline.regions >= 1 && !hikeOnline.graph && hikeOnline.stops.length === 0,
     'the trails of a valley to come back to, with nothing planned there');
+  // the national map of the valley is looked at as well, and the plain map chosen again
+  await hiking.page.click('#layers-toggle');
+  await hiking.page.locator('#base button', { hasText: 'Topo' }).click();
+  await hiking.page.waitForTimeout(500);
+  await hiking.page.waitForFunction(() => skiApp.map.areTilesLoaded(), null, { timeout: 60_000 });
+  await hiking.page.waitForTimeout(3000);
+  const picturesKept = (await kept(hiking.page)).stores['ski-pictures-v1'] ?? 0;
+  await hiking.page.locator('#base button', { hasText: 'Map' }).click();
   expect(lostOnline.length === 0, 'with a connection no request is lost');
   await hiking.page.close();
 
@@ -187,6 +195,18 @@ try {
   expect(hikeOffline.graph && hikeOffline.stops.join() === 'Grindelwald,Lauterbrunnen' && /^[\d,.]+ km, about /.test(hikeOffline.result) && hikeOffline.profile === 1 && hikeOffline.drawn > 0,
     'and a hike is planned there, though none was while there was a connection');
   expect(hikeOffline.mapComplete && lostHiking.length === 0, 'the map of the valley is complete, and no request is lost');
+
+  // ---- and the national map of that valley, which was looked at with a connection
+  await walking.page.click('#layers-toggle');
+  await walking.page.locator('#base button', { hasText: 'Topo' }).click();
+  await walking.page.waitForTimeout(4000);
+  const drawnOffline = await walking.page.evaluate(() => ({ shown: skiApp.map.getLayoutProperty('base-topo', 'visibility'), complete: skiApp.map.areTilesLoaded() }));
+  print('Without a connection, the national map', { picturesKept, ...drawnOffline, requestsLost: count(lostHiking) });
+  await walking.page.screenshot({ path: join(shots, 'offline-2d-national-map-without-a-connection.png') });
+  expect(picturesKept > 20 && drawnOffline.shown === 'visible' && drawnOffline.complete && lostHiking.length === 0,
+    'the national map of the valley is kept apart from the plain map, and is complete without a connection');
+  await walking.page.locator('#base button', { hasText: 'Map' }).click();
+  await walking.page.click('#layers-toggle');
 
   // ---- a place never looked at: no base map there, but the runs and lifts are the page's own
   const before = problems.length;                 // the map tiles that are missing there are no fault

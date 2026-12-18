@@ -45,16 +45,19 @@ function describe(hit, point) {
   return ['', ''];
 }
 
+/** The routes a click would open: those on the stretch under the pointer. A way of the wider network may be on none. */
+const routesUnder = (hit) => STRETCHES[hit.layer.id] ? routesOn(hit.properties) : [];
+
 export const pointer = {
   // the routes' own network first: where both lie under the pointer, that is the one meant
   layers: ['places', 'net-hit', 'trails-hit'],
   passive: ['places'],
   describe,
+  opens: (hit) => routesUnder(hit).length > 0,
   // A click on a stretch opens the route on it. Where several share it, each further click
   // opens the next. The map stays where it is: whoever clicks on it is looking at that place.
   open(hit) {
-    if (!STRETCHES[hit.layer.id]) return false;
-    const routes = routesOn(hit.properties);
+    const routes = routesUnder(hit);
     if (!routes.length) return false;
     showRoute(routes[(routes.indexOf(state.route?.id) + 1) % routes.length], { fit: false });
     return true;

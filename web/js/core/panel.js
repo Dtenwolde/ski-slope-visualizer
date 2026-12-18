@@ -27,7 +27,7 @@ export function mountPanel(mode, switcher) {
   $('tabs').after(...markup.views.map((view, i) => fill(h('section', {
     id: `view-${view.key}`, class: 'view', role: 'tabpanel', 'aria-labelledby': `tab-${view.key}`, hidden: i > 0 }), view.html)));
 
-  fill($('layers-list'), markup.layers);
+  fill($('layers-mode'), markup.layers);
   $('layers').after(fill(document.createElement('template'), markup.cards).content);
   fill($('credits'), markup.credits);
   $('sql').placeholder = `Any DuckDB SQL. A result with a GEOMETRY column is drawn on the map. ${markup.tables}`;

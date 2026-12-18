@@ -364,6 +364,7 @@ try {
       await page.mouse.move(freeAt.x, freeAt.y);
       await page.waitForTimeout(300);
       free.tip = await page.evaluate(() => document.getElementById('tip').hidden ? null : document.getElementById('tip').innerText.replace(/\s+/g, ' '));
+      free.cursor = await page.evaluate(() => skiApp.map.getCanvas().style.cursor);
       await page.mouse.click(freeAt.x, freeAt.y);
       await page.waitForTimeout(300);
       free.opened = await page.evaluate(() => skiApp.state.route?.id ?? null);
@@ -388,8 +389,8 @@ try {
       expect(closeIn.categories.includes('1') && closeIn.categories.includes('2') && closeIn.of === 'Every signposted trail in view.'
         && closeIn.rows.some((row) => /^Mountain trail/.test(row)) && closeIn.grades === 0 && /regions read/.test(closeIn.fact),
         'the trails come with their category, the table adds up every trail in view, and the console says what was read');
-      expect(free && /^(Hiking|Mountain|Alpine) trail/.test(free.tip) && /to the next junction/.test(free.tip) && free.opened === null,
-        'a trail on no numbered route says how it is signposted, and a click on it opens nothing');
+      expect(free && /^(Hiking|Mountain|Alpine) trail/.test(free.tip) && /to the next junction/.test(free.tip) && free.opened === null && free.cursor === '',
+        'a trail on no numbered route says how it is signposted; a click on it opens nothing, and the pointer does not promise that it would');
       expect(byPiece.grades > 1000 && byPiece.rows >= 4, 'by gradient the trails are drawn piece by piece from closer in');
       expect(/^The numbered routes in view/.test(out.of) && out.address === `mode=${id}&tab=network`, 'and far out again the table is of the numbered routes');
     }
@@ -410,7 +411,8 @@ try {
     const point = await onScreen(page, spot.at);
     await page.mouse.move(point.x, point.y);
     await page.waitForTimeout(300);
-    const tip = await page.evaluate(() => ({ shown: !document.getElementById('tip').hidden, text: document.getElementById('tip').innerText.replace(/\s+/g, ' ') }));
+    const tip = await page.evaluate(() => ({ shown: !document.getElementById('tip').hidden, text: document.getElementById('tip').innerText.replace(/\s+/g, ' '),
+      cursor: skiApp.map.getCanvas().style.cursor }));
     const opened = [];
     for (const [i] of spot.routes.slice(0, 2).entries()) {
       await page.mouse.click(point.x, point.y);
@@ -423,7 +425,7 @@ try {
     await page.evaluate(() => { skiApp.map.jumpTo({ center: [8.225, 46.835], zoom: 7.35 }); });
     await settle(page);
     print('The pointer', { spot, tip, opened, ...after });
-    expect(tip.shown && /to the next junction/.test(tip.text), 'the tip says what the stretch under the pointer is');
+    expect(tip.shown && /to the next junction/.test(tip.text) && tip.cursor === 'pointer', 'the tip says what the stretch under the pointer is, and the pointer that a click opens it');
     expect(opened[0] === spot.routes[0] && after.view === 'routes' && after.camera === closeUp, 'a click opens the route on it, on its tab, and the map stays where it is');
     expect(spot.routes.length < 2 || opened[1] === spot.routes[1], 'where routes share a stretch, the next click opens the next one');
 

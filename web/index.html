@@ -30,6 +30,7 @@
      one round of requests at a time. The page's own are listed; the script adds those of the
      mode the address asks for. scripts/preload.mjs writes both (npm run preload). -->
 <!-- preload -->
+<link rel="modulepreload" href="js/core/base.js">
 <link rel="modulepreload" href="js/core/console.js">
 <link rel="modulepreload" href="js/core/db.js">
 <link rel="modulepreload" href="js/core/layout.js">
@@ -92,7 +93,10 @@
       <div id="tip" hidden></div>
       <div id="layers" class="map-card">
         <button id="layers-toggle" type="button" aria-expanded="false" aria-controls="layers-list">Layers</button>
-        <div id="layers-list" hidden></div>
+        <div id="layers-list" hidden>
+          <div id="base" class="segmented" role="radiogroup" aria-label="What the map shows underneath"></div>
+          <div id="layers-mode"></div>
+        </div>
       </div>
       <!-- What the mode lays over the map follows here. -->
     </div>

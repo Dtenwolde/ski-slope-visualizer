@@ -32,6 +32,9 @@ export function addLayers() {
         paint: { 'line-color': ACCENT, 'line-width': width(5, 18), 'line-opacity': 0.4 } });
   add({ id: 'route', type: 'line', source: 'route', layout: ROUND,
         paint: { 'line-color': ACCENT, 'line-width': width(7, 22), 'line-opacity': 0.62 } });
+  // Thin and dark, a lift is lost on an aerial photo: a white edge keeps it there, and hardly shows on the map.
+  add({ id: 'lift-casing', type: 'line', source: 'lifts', minzoom: 9,
+        paint: { 'line-color': '#ffffff', 'line-width': width(1.2, 3.8), 'line-opacity': 0.7 } });
   add({ id: 'lifts', type: 'line', source: 'lifts', minzoom: 9,
         paint: { 'line-color': '#4d4d4d', 'line-width': width(0.4, 1.6) } });
   // A white casing keeps neighbouring runs apart and lifts them off the basemap.
