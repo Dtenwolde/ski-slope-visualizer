@@ -2,8 +2,8 @@
 // rides or hikes planned over it. The cycling, the mountain bike and the hiking mode are
 // this, with different data and different words (config.js). What a mode has to offer the
 // page is listed in ../../modes.js.
-import { $, collection } from '../../core/util.js';
-import { sql } from '../../core/db.js';
+import { $, points } from '../../core/util.js';
+import { sql, aheadOf } from '../../core/db.js';
 import { setData, setVisible } from '../../core/map.js';
 import { status, say, firstLine } from '../../core/status.js';
 import { showView, onView } from '../../core/panel.js';
@@ -74,10 +74,13 @@ async function restore() {
   showView(initial.tab);          // the tab the link was made on, if it says
 }
 
-async function first() {
-  addLayers();
+async function read() {
   status('Reading the routes…');
   await loadTables();
+}
+
+async function first() {
+  addLayers();
   await Promise.all([drawRoutes(), refresh()]);
   await restore();
 }
@@ -85,7 +88,7 @@ async function first() {
 /** The places that stages begin and end at, as dots on the map. */
 async function drawPlaces() {
   await late.places.start();
-  setData('places', collection(await sql('SELECT name, ele_m, stages, ST_AsGeoJSON(ST_Point(lon, lat)) AS shape FROM place')));
+  setData('places', points(await sql('SELECT name, ele_m, stages, lon, lat FROM place')));
 }
 
 // None of this is needed for the first picture, so it comes after it. The files are all
@@ -95,6 +98,7 @@ async function drawPlaces() {
 // turns to planning (mount), and not for a visitor who only looks. What it is made of is
 // fetched all the same, and so kept by the browser: planning then works without a connection.
 async function rest() {
+  aheadOf('duckpgq');                      // what finds a way over the network
   fetchRest();
   const readRest = () => late.everything.start().catch((error) => say('data', `Not everything could be read: ${firstLine(error)}`, true));
   const linkUp = () => startGraph().then(restorePlan);
@@ -127,6 +131,7 @@ export function routesMode(values) {
     credits: ['<a href="https://open-meteo.com/" title="Forecast">Open-Meteo</a> (CC BY 4.0)'],
     examples: examples(),
     mount,
+    read,
     first,
     rest,
     // a query in the console may be about any table, and about the graph

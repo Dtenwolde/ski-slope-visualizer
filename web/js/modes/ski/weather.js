@@ -3,7 +3,7 @@
 //   SLF           today's avalanche bulletin for Switzerland
 // The answers become DuckDB tables (area_weather, avalanche, area_danger), so the rest of
 // the page, and the SQL console, join them like any other table.
-import { sql, tableFromRows } from '../../core/db.js';
+import { sql, plainSql, tableFromRows } from '../../core/db.js';
 import { OPEN_METEO, ZURICH, getJSON, cached } from '../../core/forecast.js';
 
 const BULLETIN = 'https://aws.slf.ch/api/bulletin/caaml/en/geojson';
@@ -191,7 +191,7 @@ export async function dangerOn(runId) {
 
 /** The tables exist from the start, empty, so that queries never meet a missing table. */
 export async function createEmptyTables() {
-  await sql(`
+  await plainSql(`
     CREATE TABLE area_weather (ski_area_id VARCHAR, temperature_c DOUBLE, gusts_kmh DOUBLE, weather_code INTEGER,
                                freezing_level_m DOUBLE, snow_past_cm DOUBLE, snow_next_cm DOUBLE, observed_at VARCHAR);
     CREATE TABLE avalanche (region_id VARCHAR, region VARCHAR, level INTEGER, danger VARCHAR, valid_from VARCHAR,

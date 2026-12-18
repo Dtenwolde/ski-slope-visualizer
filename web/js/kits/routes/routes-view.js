@@ -1,7 +1,7 @@
 // The routes: the table of them, and one route's card with its stages, its heights, the
 // forecast along it and its GPX file.
-import { $, h, fmt, degrees, collection, bounds, spell, when } from '../../core/util.js';
-import { sql } from '../../core/db.js';
+import { $, h, fmt, degrees, collection, bounds, spell, when, shapeOf } from '../../core/util.js';
+import { sql, plainSql } from '../../core/db.js';
 import { setData, hover, fitTo, badge } from '../../core/map.js';
 import { firstLine } from '../../core/status.js';
 import { showView } from '../../core/panel.js';
@@ -32,7 +32,7 @@ const took = (stage) => stage.hours ? stage.hours * 3600 : seconds({ length_m: s
 let pointed = 0;
 async function point(id) {
   const mine = ++pointed;
-  const rows = await sql(`SELECT ST_AsGeoJSON(geometry) AS shape FROM edge WHERE list_contains(routes, ${Number(id)})`);
+  const rows = await sql(`SELECT ST_AsWKB(geometry) AS shape FROM edge WHERE list_contains(routes, ${Number(id)})`);
   if (mine === pointed) hover(collection(rows).features);
 }
 function unpoint() {
@@ -42,7 +42,7 @@ function unpoint() {
 
 export async function drawRoutes() {
   const { by, descending } = state.sort;
-  const rows = await sql(`
+  const rows = await plainSql(`
     SELECT id, name, class, from_place, to_place, km, ascent_m, fitness, technique
     FROM route ${shown().number ? `WHERE class = '${shown().key}'` : ''}
     ORDER BY ${SORTS[by]} ${descending ? 'DESC' : 'ASC'} NULLS LAST, id`);
@@ -82,7 +82,7 @@ async function stagesOf(route, back) {
     : { ...row, from: row.from_place, to: row.to_place, up_m: row.ascent_m, down_m: row.descent_m, hours: row.hours_out, reversed: false });
 }
 /** The stretches of a way as features for the map, with nothing of the page's own in them but what `properties` says. */
-const lines = (hops, properties = {}) => hops.map((hop) => ({ type: 'Feature', geometry: JSON.parse(hop.shape), properties }));
+const lines = (hops, properties = {}) => hops.map((hop) => ({ type: 'Feature', geometry: shapeOf(hop.shape), properties }));
 const stageTitle = (stage) => stage.from === stage.to ? `Round trip from ${stage.from}` : `${stage.from} to ${stage.to}`;
 /** The parts of the card's route that are shown: the stage that is picked, or all of them. */
 const shownParts = () => card.parts.filter((part) => part.found && (state.stage == null || part.stage.nr === state.stage));

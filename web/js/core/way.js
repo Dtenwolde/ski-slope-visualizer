@@ -3,7 +3,7 @@
 //   part   { found, hops, heights }: the way from one stop to the next
 //   hops   [{ shape: a GeoJSON LineString as text, length_m, … }] in the order they are travelled
 //   heights  for each hop its list of [metres along the hop, height]
-import { fmt, metres, locator } from './util.js';
+import { fmt, metres, locator, shapeOf } from './util.js';
 import { hover, mark, ACCENT } from './map.js';
 import { lineChart } from './chart.js';
 import { trackPoints, gpxText } from './gpx.js';
@@ -36,7 +36,7 @@ export function wayProfile(box, parts, { what, noun = 'route', height = 150, lab
   const spots = new Map();                                   // hop -> where a share of it lies on the map
   const where = ({ hop, share }) => {
     if (!spots.has(hop)) {
-      const line = hop.shape ? JSON.parse(hop.shape) : null;
+      const line = hop.shape ? shapeOf(hop.shape) : null;
       spots.set(hop, line?.type === 'LineString' ? locator(line.coordinates) : null);
     }
     return spots.get(hop)?.(share);

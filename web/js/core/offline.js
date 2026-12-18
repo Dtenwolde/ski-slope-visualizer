@@ -25,6 +25,16 @@ export function takeControl() {
 }
 
 /**
+ * Has the service worker fetch files that will be asked for soon, all at once: the parts
+ * of the engine, which the engine itself fetches one after the other, each when it comes
+ * to need it. A request for one that is on its way gets that same answer (sw.js). Where
+ * no service worker answers for the page, nothing is fetched ahead.
+ */
+export function ahead(urls) {
+  workers?.controller?.postMessage({ type: 'ahead', urls });
+}
+
+/**
  * Once the page has loaded: has the service worker keep the files that were fetched
  * before it answered for the page, and asks the browser not to clear this site's storage
  * if the page has been put on a home screen. Resolves with how many files were added.

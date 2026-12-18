@@ -1,7 +1,7 @@
 // The stages of a route as ways across the map: their stretches in the order they are
 // ridden, each with its line and the heights along it (core/way.js draws and writes those).
 import { sql } from '../../core/db.js';
-import { locator } from '../../core/util.js';
+import { locator, shapeOf } from '../../core/util.js';
 import { late } from './tables.js';
 import { trail, heightsOver, numbers } from './trail.js';
 
@@ -32,7 +32,7 @@ export async function stageWays(stages) {
   const back = stages.filter((stage) => stage.reversed).map((stage) => stage.id);
   const rows = await sql(`
     SELECT se.stage_id, se.edge_id, se.times, se.onward, e.a, e.b, e.length_m, e.kind, e.surface,
-           ST_AsGeoJSON(CASE WHEN se.onward THEN e.geometry ELSE ST_Reverse(e.geometry) END) AS shape,
+           ST_AsWKB(CASE WHEN se.onward THEN e.geometry ELSE ST_Reverse(e.geometry) END) AS shape,
            array_to_string(p.heights, ' ') AS heights
     FROM (SELECT *, forward <> list_contains([${back.join()}]::INTEGER[], stage_id) AS onward
           FROM stage_edge WHERE stage_id IN (${stages.map((stage) => stage.id).join()})) se
@@ -62,7 +62,7 @@ export async function stageWays(stages) {
 
 /** Where a way begins and where it ends, as [lon, lat]: the first corner of its first stretch and the last of its last. */
 export function endsOf(part) {
-  const first = JSON.parse(part.hops[0].shape).coordinates, last = JSON.parse(part.hops.at(-1).shape).coordinates;
+  const first = shapeOf(part.hops[0].shape).coordinates, last = shapeOf(part.hops.at(-1).shape).coordinates;
   return [first[0], last.at(-1)];
 }
 
@@ -76,5 +76,5 @@ export function highestOf(parts) {
       }
     });
   }
-  return best && { height: best.height, at: locator(JSON.parse(best.hop.shape).coordinates)(best.share) };
+  return best && { height: best.height, at: locator(shapeOf(best.hop.shape).coordinates)(best.share) };
 }

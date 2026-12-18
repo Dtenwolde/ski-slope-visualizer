@@ -3,16 +3,16 @@
 // that DuckDB-WASM runs in this tab.
 import { MODES, DEFAULT, chosen } from './modes.js';
 import { initial, openedAs, keep, fragmentFor } from './core/url.js';
-import { startDuckDB, sql } from './core/db.js';
-import { map, mapLoaded, addBaseLayers, credit, setData, fitTo } from './core/map.js';
-import { status, say, fact } from './core/status.js';
+import { startDuckDB, needSpatial, sql } from './core/db.js';
+import { map, mapStyled, mapLoaded, addBaseLayers, credit, setData, fitTo } from './core/map.js';
+import { status, say, fact, firstLine } from './core/status.js';
 import { mountPanel, showView } from './core/panel.js';
 import { initConsole } from './core/console.js';
 import { initSearch } from './core/search.js';
 import { initPointer } from './core/pointer.js';
 import { wireLayout } from './core/layout.js';
 import { takeControl, keepLoaded, watchConnection } from './core/offline.js';
-import { bounds, fmt } from './core/util.js';
+import { bounds, fmt, mark } from './core/util.js';
 
 const id = chosen(initial.mode);
 openedAs(id === DEFAULT ? null : id);
@@ -29,11 +29,14 @@ try {
   watchConnection((text) => say('connection', text));
   status('Starting…');
   // The engine starts once the service worker answers for the page, so that it is kept
-  // too. The mode's code is fetched meanwhile.
+  // too, and so that its parts can be fetched side by side (core/db.js). The mode's code
+  // is fetched meanwhile.
+  mark('script');
   const controlled = takeControl();
-  const engine = controlled.then(startDuckDB);
+  const engine = controlled.then((is) => { mark('controlled'); return startDuckDB(is); });
   engine.catch(() => {});                  // told below, where it is awaited
   const mode = (await MODES[id].load()).default;
+  mark('mode');
 
   mountPanel(mode, { modes: MODES, current: id, go });
   credit(mode.credits);
@@ -55,18 +58,34 @@ try {
   wireLayout({ beforeCopy: mode.sync });
   api = { ...api, ...mode.api, arrived: mode.arrived, search, sqlConsole };
 
-  await Promise.all([engine, mapLoaded]);
+  mapStyled.then(() => mark('style'));
+  mapLoaded.then(() => mark('map'));
+  // The first tables are read as soon as the engine is up, whether or not the map is.
+  const read = engine.then(() => mode.read()).then(() => mark('tables'));
+  read.catch(() => {});                    // told below, where it is awaited
+  // The mode's layers go onto the basemap's style; its tiles need not have come.
+  await Promise.all([engine, mapStyled]);
   addBaseLayers();
-  const [{ version }] = await sql('SELECT version() AS version');
-  fact('engine', `Every number and shape on this page comes out of a SQL query run in this tab by DuckDB-WASM ${version} with the spatial and DuckPGQ extensions`);
   if (initial.sql) keep('sql', initial.sql);
+  await read;
   await mode.first();
+  mark('first');
   if (initial.sql) sqlConsole.offer(initial.sql, 'This link came with a query. Press Run to execute it.');
   window.skiApp = { ...api, ready: true, settled: false };
 
+  // Behind the first picture: the spatial extension, which nearly everything else on the
+  // page asks with, and then the rest of the mode's data. One after the other, so that
+  // on a slow line the extension does not share it with files that can do nothing without it.
+  // Until it is there a click on the map waits, and the line under the search says so.
+  say('engine', 'The map is drawn. Loading what a click on it needs…');
+  await needSpatial().then(() => say('engine', ''),
+    (error) => say('engine', `Not everything could be loaded: ${firstLine(error)}. Reload the page to try again.`, true));
+  sql('SELECT version() AS version').then(([{ version }]) => fact('engine',
+    `Every number and shape on this page comes out of a SQL query run in this tab by DuckDB-WASM ${version} with the spatial and DuckPGQ extensions`), () => {});
   await mode.rest();
   const files = Object.values(mode.arrived);
   fact('files', `${fmt(files.reduce((sum, f) => sum + f.bytes, 0) / 1e6, 1)} MB of data in ${files.length} files, ${files.filter((f) => f.kept).length} of them held by this browser from an earlier visit`);
+  mark('settled');
   window.skiApp.settled = true;
   // For the next visit, with or without a connection. `kept`: how many files that added, null without a service worker.
   window.skiApp.offline = { controlled: await controlled, kept: await keepLoaded() };

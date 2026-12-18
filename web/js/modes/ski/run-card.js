@@ -1,5 +1,5 @@
 // One run: its card in the panel, with its profile and what the avalanche bulletin says of it.
-import { $, h, fmt, metres, locator, swissTime } from '../../core/util.js';
+import { $, h, fmt, metres, locator, swissTime, shapeOf } from '../../core/util.js';
 import { sql } from '../../core/db.js';
 import { map, hover, mark, fitTo, CLICK } from '../../core/map.js';
 import { status, firstLine } from '../../core/status.js';
@@ -45,7 +45,7 @@ export async function showRun(p) {
   }
   const [profile, [line]] = await Promise.all([
     sql('SELECT distance_m AS x, elevation_m AS y FROM run_profile WHERE run_id = ? ORDER BY seq', [p.id]),
-    sql('SELECT ST_AsGeoJSON(geometry) AS shape FROM runs WHERE id = ?', [p.id]),
+    sql('SELECT ST_AsWKB(geometry) AS shape FROM runs WHERE id = ?', [p.id]),
   ]);
   if (state.run !== p.id) return;
   const points = profile.map((point, i) => {
@@ -54,7 +54,7 @@ export async function showRun(p) {
   });
   const total = points.at(-1)?.x ?? 0;
   // The profile follows the run's line, so a distance on the chart is a place on the map.
-  const shape = line?.shape ? JSON.parse(line.shape) : null;
+  const shape = line?.shape ? shapeOf(line.shape) : null;
   const along = shape?.type === 'LineString' && total > 0 ? locator(shape.coordinates) : null;
   lineChart($('chart'), {
     points, colour: piste.colour, wash: true, height: 160,

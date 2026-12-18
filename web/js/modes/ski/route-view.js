@@ -1,5 +1,5 @@
 // The route view: stops on the map, the way through them part by part, its heights and its GPX file.
-import { $, h, fmt, metres, collection, bounds, lit, counted, spell } from '../../core/util.js';
+import { $, h, fmt, metres, collection, bounds, lit, counted, spell, points, shapeOf } from '../../core/util.js';
 import { sql } from '../../core/db.js';
 import { setData, setVisible, hover, fitTo } from '../../core/map.js';
 import { status, say, fact, firstLine } from '../../core/status.js';
@@ -28,8 +28,7 @@ const list = stopList({
     if (on && !stationsLoaded) {
       try {
         await late.places.need();
-        setData('stations', collection(await sql(`
-          SELECT label, ST_AsGeoJSON(ST_Point(lon, lat)) AS shape FROM node WHERE label LIKE '%station)'`)));
+        setData('stations', points(await sql("SELECT label, lon, lat FROM node WHERE label LIKE '%station)'")));
         stationsLoaded = true;
       } catch (error) {
         status(firstLine(error), true);
@@ -58,7 +57,7 @@ const legItem = (leg) => {
   const key = leg.kind === 'run'
     ? h('span', { class: leg.colour === 'yellow' ? 'key dashed' : 'key', style: `border-top-color: ${classOf('difficulty', leg.colour).colour}` })
     : null;
-  const point = () => hover(leg.shapes.filter(Boolean).map((shape) => ({ type: 'Feature', geometry: JSON.parse(shape), properties: { kind: 'leg' } })));
+  const point = () => hover(leg.shapes.filter(Boolean).map((shape) => ({ type: 'Feature', geometry: shapeOf(shape), properties: { kind: 'leg' } })));
   return h('li', { tabindex: 0, onmouseenter: point, onmouseleave: () => hover(), onfocus: point, onblur: () => hover() },
     key, title, ' ', h('small', {}, `${detail}, ${spell(leg.seconds)}${leg.danger ? `, avalanche danger level ${leg.danger}` : ''}`));
 };

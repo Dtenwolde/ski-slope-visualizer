@@ -146,8 +146,8 @@ export async function findWay(a, b) {
       VALUES ${path.map((hop) => `(${hop.step}, ${hop.edge_id}, ${hop.forward}, ${hop.s0}, ${hop.s1})`).join()})
     SELECT h.edge_id, h.forward, h.s0, h.s1, p0.parts, (h.s1 - h.s0 + 1) * e.length_m / p0.parts AS length_m,
            e.kind, e.surface, e.category, array_to_string(e.routes, ' ') AS routes,
-           ST_AsGeoJSON(CASE WHEN h.forward THEN ST_LineSubstring(e.geometry, p0.g0 / 1e6, p1.g1 / 1e6)
-                             ELSE ST_Reverse(ST_LineSubstring(e.geometry, p0.g0 / 1e6, p1.g1 / 1e6)) END) AS shape,
+           ST_AsWKB(CASE WHEN h.forward THEN ST_LineSubstring(e.geometry, p0.g0 / 1e6, p1.g1 / 1e6)
+                        ELSE ST_Reverse(ST_LineSubstring(e.geometry, p0.g0 / 1e6, p1.g1 / 1e6)) END) AS shape,
            array_to_string(pr.heights, ' ') AS heights
     FROM hop h JOIN ${edge} e ON e.id = h.edge_id
     JOIN ${piece} p0 ON p0.edge_id = h.edge_id AND p0.seq = h.s0

@@ -80,7 +80,7 @@ export async function findRoute(a, b, from) {
         FROM taken t JOIN unit_${tier.table} u ON u.rowid = t.edge
         GROUP BY u.hop)
       SELECT p.step, h.kind, h.feature_id, h.name, h.ref, h.described, h.colour, h.lift_type,
-             h.level, h.length_m, h.seconds, h.backwards, h.m0, h.m1, h.z0, h.z1, ST_AsGeoJSON(h.geometry) AS shape
+             h.level, h.length_m, h.seconds, h.backwards, h.m0, h.m1, h.z0, h.z1, ST_AsWKB(h.geometry) AS shape
       FROM per_hop p JOIN hop h ON h.id = p.hop
       ORDER BY p.step`);
     if (hops.length) return done({ found: true, linked: true, tier, hops, legs: legs(hops) });
@@ -99,7 +99,7 @@ export async function findReach(a, tierIndex) {
       COLUMNS (b.id AS id))`);
   await sql(`INSERT INTO reached VALUES (${a})`);
   const within = `level <= ${tier.level} AND src IN (FROM reached)`;
-  const hops = await sql(`SELECT kind, ST_AsGeoJSON(geometry) AS shape FROM hop WHERE ${within}`);
+  const hops = await sql(`SELECT kind, ST_AsWKB(geometry) AS shape FROM hop WHERE ${within}`);
   const [total] = await sql(`
     SELECT count(DISTINCT feature_id) FILTER (kind = 'lift') AS lifts,
            count(DISTINCT feature_id) FILTER (kind = 'run')  AS runs,

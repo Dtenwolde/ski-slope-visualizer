@@ -31,6 +31,8 @@ export const map = new maplibregl.Map({
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }));
 // "Where am I": a dot that follows the device. The position stays in the browser.
 map.addControl(new maplibregl.GeolocateControl({ positionOptions: { enableHighAccuracy: true }, trackUserLocation: true }));
+// `mapStyled`: the basemap's style is there, and layers can be added. `mapLoaded`: its first tiles are drawn too.
+export const mapStyled = new Promise((resolve) => map.once('style.load', resolve));
 export const mapLoaded = new Promise((resolve) => map.on('load', resolve));
 
 /**

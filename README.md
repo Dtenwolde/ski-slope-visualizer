@@ -109,13 +109,44 @@ browser to ask for all of them at once: those of the page itself, and those of t
 that the address names. After adding, moving or removing a module, `npm run preload`
 rewrites those lists; `npm test` fails while they are out of date.
 
+### How the page starts
+
+A first visit fetches 20 to 26 MB before everything works, most of it DuckDB: the engine
+(6.6 MB as it travels) and its spatial extension (7.1 MB). What the visitor waits for is
+the first picture, so the start is laid out around that (`web/js/main.js`, `core/db.js`):
+
+- **The first picture takes no spatial extension.** DuckDB itself reads the shapes out of
+  the Parquet files, hands them over as well-known binary (`ST_AsWKB`, which the page
+  reads in `core/wkb.js`), and tells whether a shape lies in the view by the boxes around
+  them (`&&`, `core/view.js`). The mode's first tables are read as soon as the engine is
+  up (`read()`), and drawn as soon as the basemap's style is there (`first()`). Queries
+  for it are asked with `plainSql()`; `sql()`, which everything else uses, waits for the
+  spatial extension. That one is loaded behind the first picture, and the rest of the
+  data after it.
+- **The parts of the engine come side by side.** Left alone, the engine fetches each
+  extension when it first needs it, one after the other. The page asks the service
+  worker for them ahead of time (`ahead()` in `core/offline.js`), and the service worker
+  gives the engine the download that is already under way (`web/sw.js`).
+- **A return visit asks for little.** The data files are kept by their hashes
+  (`core/files.js`), the engine and the map library for good. GitHub Pages stamps every
+  file of a deploy with the time of that deploy, so once the page itself has come from
+  the network, the service worker hands out its copies of the scripts with that same
+  stamp without asking.
+
+`npm run timing` measures all of this: each mode as a first and as a second visit, with
+the page's own marks (`performance.mark`, also in the browser's performance tools) and
+what was fetched; `SLOW=20 npm run timing` on a line of 20 Mbit/s. On such a line a first
+visit shows its first picture after 5 to 6 s (9 to 10 s before the start was laid out this
+way) and answers clicks after 9 s; on a fast line after about 1 s (2.3 s before), a second
+visit after 0.7 s.
+
 To add a mode `x`:
 
 1. A build in `scripts/x/` that writes `web/data/x/*.parquet` and a `manifest.json` with
    their hashes (copy the last statement of `scripts/ski/export.sql`), and a
    `build:x` script in `package.json` that `build` runs too.
 2. A folder `web/js/modes/x/` whose `index.js` exports what `web/js/modes.js` lists:
-   its markup for the panel, `mount`, `first`, `rest`, and so on. `modes/ski/` is the
+   its markup for the panel, `mount`, `read`, `first`, `rest`, and so on. `modes/ski/` is the
    example of a mode written out; `modes/cycling/` of one made with a kit.
 3. One line in `web/js/modes.js`, and `npm run preload`.
 
@@ -155,6 +186,7 @@ npm run smoke      # ski, desktop: every tab, colouring, route and console examp
 npm run routes     # cycling, mountain bike and hiking: the list, a route's card, the network, every trail close in, a planned ride or hike, the console, a phone
 npm run phone      # ski at phone and tablet sizes, with taps
 npm run offline    # a visit with a connection, then one without, in three modes
+npm run startup    # how the page starts: the first picture before the spatial extension, each part of the engine fetched once, return visits and deploys
 ```
 
 The ski walk-throughs ask Open-Meteo for the forecast as a new visitor would, for about a

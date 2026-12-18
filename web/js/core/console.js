@@ -1,7 +1,7 @@
 // The SQL console under the map. Whatever a query returns is shown as a grid, and if a
 // column is a GEOMETRY its shapes are drawn on the terrain.
 import { sql } from './db.js';
-import { $, h, fmt } from './util.js';
+import { $, h, fmt, shapeOf } from './util.js';
 
 const MAX_ROWS = 5000;   // read from DuckDB and drawn
 const SHOWN = 200;       // listed in the grid
@@ -11,7 +11,7 @@ const quote = (name) => `"${name.replaceAll('"', '""')}"`;
 /** How to hand a column to JavaScript, by its DuckDB type; null if as it is. */
 function readable(name, type) {
   const column = quote(name);
-  if (type.startsWith('GEOMETRY')) return `ST_AsGeoJSON(${column}) AS ${column}`;
+  if (type.startsWith('GEOMETRY')) return `ST_AsWKB(${column}) AS ${column}`;
   if (/^(DECIMAL|HUGEINT|UHUGEINT|UBIGINT)/.test(type)) return `${column}::DOUBLE AS ${column}`;
   if (/^(DATE|TIME|INTERVAL|UUID|BLOB|BIT|ENUM)/.test(type)) return `${column}::VARCHAR AS ${column}`;
   if (/^(STRUCT|MAP|UNION)|\]$/.test(type)) return `to_json(${column})::VARCHAR AS ${column}`;
@@ -41,9 +41,9 @@ async function run(text) {
 const isGeometry = (column) => column.type.startsWith('GEOMETRY');
 const isNumber = (column) => /^(U?(TINY|SMALL|BIG|HUGE)?INT|INTEGER|DOUBLE|FLOAT|DECIMAL)/.test(column.type);
 
-function shapeSummary(text) {
+function shapeSummary(value) {
   try {
-    const shape = JSON.parse(text);
+    const shape = shapeOf(value);
     const count = JSON.stringify(shape.coordinates ?? []).split('[').length;
     return `${shape.type}${count > 3 ? ` · ${fmt(Math.round((count - 1) / 2))} points` : ''}`;
   } catch {
@@ -82,7 +82,7 @@ function features({ rows, columns }) {
   const others = columns.filter((c) => !isGeometry(c));
   return rows.filter((row) => row[shape.name]).map((row) => ({
     type: 'Feature',
-    geometry: JSON.parse(row[shape.name]),
+    geometry: shapeOf(row[shape.name]),
     properties: Object.fromEntries(others.map((c) => [c.name, row[c.name]]).filter(([, v]) => v == null || typeof v !== 'object')),
   }));
 }

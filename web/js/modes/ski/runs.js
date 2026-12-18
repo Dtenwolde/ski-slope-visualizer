@@ -1,6 +1,7 @@
 // The runs on the map: which are shown, how they are coloured, and the table of those in view.
 import { $, h, fmt, debounce, collection } from '../../core/util.js';
-import { sql, check } from '../../core/db.js';
+import { sql, plainSql, check } from '../../core/db.js';
+import { inView } from '../../core/view.js';
 import { map, setData } from '../../core/map.js';
 import { status, fact, firstLine } from '../../core/status.js';
 import { sunPosition, swissClock, swissInstant, daylight, clock, sunShareSql, SUN_STEPS } from '../../core/sun.js';
@@ -39,7 +40,8 @@ const filtered = () => `(${state.where}\n)`;
 
 async function drawRuns() {
   const started = performance.now();
-  const rows = await sql(`SELECT ${RUN_COLUMNS}, ST_AsGeoJSON(geometry) AS shape FROM runs WHERE ${filtered()}`);
+  // The chips' conditions take no spatial extension; a visitor's own may.
+  const rows = await (answerable(state.where) ? plainSql : sql)(`SELECT ${RUN_COLUMNS}, ST_AsWKB(geometry) AS shape FROM runs WHERE ${filtered()}`);
   setData('runs', collection(rows));
   return { count: rows.length, ms: performance.now() - started };
 }
@@ -51,7 +53,7 @@ async function drawSegments() {
   await late.stretches.need();
   status('Drawing the runs stretch by stretch…');
   const rows = await sql(`
-    SELECT run_id, steepness, slope_pct, aspect_deg, to_m - from_m AS length_m, ST_AsGeoJSON(geometry) AS shape
+    SELECT run_id, steepness, slope_pct, aspect_deg, to_m - from_m AS length_m, ST_AsWKB(geometry) AS shape
     FROM run_segments
     WHERE run_id IN (SELECT id FROM runs WHERE ${filtered()})`);
   setData('segments', collection(rows));
@@ -59,8 +61,8 @@ async function drawSegments() {
 }
 
 export async function drawLifts() {
-  setData('lifts', collection(await sql(`
-    SELECT name, lift_type, ST_AsGeoJSON(geometry) AS shape
+  setData('lifts', collection(await plainSql(`
+    SELECT name, lift_type, ST_AsWKB(geometry) AS shape
     FROM lifts
     -- most funiculars and railways in the data serve towns; keep those that belong to a ski area
     WHERE status = 'operating' AND (lift_type NOT IN ('funicular', 'railway') OR ski_area_id IS NOT NULL)`)));
@@ -68,25 +70,23 @@ export async function drawLifts() {
 
 /** The table under "Runs in view": DuckDB aggregates what the map's box holds. It is the map's legend too. */
 export async function drawStats() {
-  const b = map.getBounds();
-  const box = `ST_MakeEnvelope(${b.getWest()}, ${b.getSouth()}, ${b.getEast()}, ${b.getNorth()})`;
   const colouring = COLOURINGS[state.colouring];
   const started = performance.now();
   // By stretch: its steepness class, or the class of how the sun strikes it at the chosen time.
   const share = state.colouring === 'sun' ? sunShareSql(sunAt()) : null;
   const key = share ? SUN_STEPS.map((step) => `(${share} >= ${step})::INTEGER`).join(' + ') : 'steepness';
   if (colouring.bySegment) await late.stretches.need();
+  const from = colouring.bySegment ? `run_segments WHERE run_id IN (SELECT id FROM runs WHERE ${filtered()})` : `runs WHERE ${filtered()}`;
+  const { condition, run } = await inView(from);
   const rows = colouring.bySegment
-    ? await sql(`
+    ? await run(`
         SELECT ${key} AS key, count(DISTINCT run_id) AS runs, sum(to_m - from_m) / 1000 AS km, NULL AS steepest
-        FROM run_segments
-        WHERE run_id IN (SELECT id FROM runs WHERE ${filtered()}) AND ST_Intersects(geometry, ${box})
+        FROM ${from} AND ${condition}
         GROUP BY 1`)
-    : await sql(`
+    : await run(`
         SELECT ${state.colouring === 'facing' ? "coalesce(facing, 'unknown')" : colouring.property} AS key,
                count(*) AS runs, coalesce(sum(length_m), 0) / 1000 AS km, median(steepest_100m_pct) AS steepest
-        FROM runs
-        WHERE ${filtered()} AND ST_Intersects(geometry, ${box})
+        FROM ${from} AND ${condition}
         GROUP BY 1`);
   const ms = performance.now() - started;
 

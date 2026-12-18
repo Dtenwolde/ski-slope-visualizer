@@ -1,5 +1,10 @@
 // Small helpers shared by the modules.
+import { fromWkb } from './wkb.js';
+
 export const $ = (id) => document.getElementById(id);
+
+/** A point in the page's start, for the browser's performance tools and for scripts/timing.mjs. */
+export const mark = (name) => performance.mark(`ski:${name}`);
 
 export const fmt = (n, digits = 0) => n == null || Number.isNaN(Number(n)) ? '–'
   : Number(n).toLocaleString('en-GB', { maximumFractionDigits: digits, minimumFractionDigits: digits });
@@ -49,8 +54,14 @@ export function debounce(fn, ms) {
   return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), ms); };
 }
 
-export const feature = ({ shape, ...properties }) => ({ type: 'Feature', geometry: JSON.parse(shape), properties });
+/** The GeoJSON geometry of a shape as a query gave it: well-known binary (ST_AsWKB, see wkb.js), or GeoJSON as text. */
+export const shapeOf = (shape) => typeof shape === 'string' ? JSON.parse(shape) : fromWkb(shape);
+// Rows with a `shape` as features for the map, the other columns as their properties.
+export const feature = ({ shape, ...properties }) => ({ type: 'Feature', geometry: shapeOf(shape), properties });
 export const collection = (rows) => ({ type: 'FeatureCollection', features: rows.filter((r) => r.shape).map(feature) });
+/** Rows with a `lon` and a `lat` as points for the map, the other columns as their properties. */
+export const points = (rows) => ({ type: 'FeatureCollection', features: rows.map(({ lon, lat, ...properties }) =>
+  ({ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] }, properties })) });
 
 /**
  * Where along a line a share of its length lies: (0..1) => [lon, lat]. Plain geometry,

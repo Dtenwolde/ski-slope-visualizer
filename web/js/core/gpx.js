@@ -1,5 +1,5 @@
 // A route as a GPX file, for a watch or a map app.
-import { h } from './util.js';
+import { h, shapeOf } from './util.js';
 
 const xml = (text) => String(text).replace(/[<>&"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -30,7 +30,7 @@ export function shares(coordinates) {
 export function trackPoints(hops, heights) {
   const points = [];
   hops.forEach((hop, n) => {
-    const line = hop.shape ? JSON.parse(hop.shape) : null;
+    const line = hop.shape ? shapeOf(hop.shape) : null;
     if (line?.type !== 'LineString') return;
     const along = shares(line.coordinates);
     line.coordinates.forEach(([lon, lat], c) => {

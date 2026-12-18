@@ -19,6 +19,8 @@
     "routes": "node tests/walk/routes.mjs",
     "phone": "node tests/walk/phone.mjs",
     "offline": "node tests/walk/offline.mjs",
+    "startup": "node tests/walk/startup.mjs",
+    "timing": "node scripts/timing.mjs",
     "artwork": "node scripts/artwork.mjs"
   },
   "devDependencies": {

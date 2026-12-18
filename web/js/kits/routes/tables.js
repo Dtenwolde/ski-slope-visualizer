@@ -4,7 +4,7 @@
 //   route       the signposted routes;  stage  their stages;  stage_edge  the edges a stage runs over
 //   piece       an edge in lengths of about 200 m, each with its gradient
 //   profile     the heights along an edge;  junction  where edges meet;  place  the towns stages begin and end at
-import { sql, withFile } from '../../core/db.js';
+import { sql, plainSql, withFile } from '../../core/db.js';
 import { dataFiles } from '../../core/files.js';
 import { later } from '../../core/later.js';
 import { config } from './config.js';
@@ -25,29 +25,36 @@ export function openData() {
 /** Starts fetching the files that follow the first picture: all at once, each made into its table when it is needed. */
 export const fetchRest = () => LATER_FILES.forEach(files.ahead);
 
-/** Runs a statement on one of the data files: `statement` is given what to put after FROM. */
-const read = async (name, statement) =>
-  withFile(`${name}.parquet`, await files.file(name), (path) => sql(statement(`read_parquet('${path}')`)));
+/** Runs a statement on one of the data files: `statement` is given what to put after FROM. `run`: sql, or plainSql for the first tables. */
+const read = async (name, statement, run = sql) =>
+  withFile(`${name}.parquet`, await files.file(name), (path) => run(statement(`read_parquet('${path}')`)));
 
 const names = new Map();
 /** What a route is called: "1 Rhone-Route". */
 export const routeTitle = (id) => names.has(id) ? `${id} ${names.get(id)}` : `Route ${id}`;
 
+/** The tables of the first picture. None of it takes the spatial extension (plainSql). */
 export async function loadTables() {
-  await read('routes', (from) => `CREATE TABLE route AS FROM ${from}`);
-  for (const route of await sql('SELECT id, name FROM route')) names.set(route.id, route.name);
+  await read('routes', (from) => `CREATE TABLE route AS FROM ${from}`, plainSql);
+  for (const route of await plainSql('SELECT id, name FROM route')) names.set(route.id, route.name);
   // kind: what the map and the bars tell apart. 'carried': by train, boat or lift. 'trail':
   // a single trail, in a mode that tells those apart.
   // classes: of which classes the routes on a stretch are, by their numbers (classes.js).
+  // The classes are had by a join on the routes of each edge, one row per route: asked
+  // per edge with list_contains() the table takes three times as long to make.
   const number = classNumber('r.class');
   await read('edges', (from) => `
     CREATE TABLE edge AS
+    WITH e AS (FROM ${from}),
+         c AS (SELECT u.id, list(DISTINCT ${number} ORDER BY ${number}) AS classes
+               FROM (SELECT id, unnest(routes) AS route_id FROM e) u JOIN route r ON r.id = u.route_id
+               GROUP BY u.id)
     SELECT e.*,
            CASE WHEN e.surface NOT IN ('paved', 'unpaved', 'unknown') THEN 'carried'
                 ${config.singleTrails ? "WHEN e.single_trail THEN 'trail'" : ''} ELSE e.surface END AS kind,
-           coalesce((SELECT list(DISTINCT ${number} ORDER BY ${number})
-                     FROM route r WHERE list_contains(e.routes, r.id)), []) AS classes
-    FROM ${from} e`);
+           coalesce(c.classes, []) AS classes
+    FROM e LEFT JOIN c USING (id)
+    ORDER BY e.id`, plainSql);
 }
 
 export const late = {

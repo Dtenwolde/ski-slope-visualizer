@@ -2,7 +2,8 @@
 // is in view. A mode with a wider network (wider.js) has that on the map too, from close
 // up, read region by region as the map comes to it.
 import { $, h, fmt, debounce, collection } from '../../core/util.js';
-import { sql } from '../../core/db.js';
+import { sql, plainSql } from '../../core/db.js';
+import { inView } from '../../core/view.js';
 import { map, setData } from '../../core/map.js';
 import { status, fact, firstLine } from '../../core/status.js';
 import { config } from './config.js';
@@ -28,14 +29,14 @@ const classKey = (edge = '') => shown().number ?? `coalesce(${edge}class, 0)`;
 const ROUTES_ON = "' ' || array_to_string(e.routes, ' ') || ' '";
 /** What the map knows of a stretch, of the routes' own network or the wider one. */
 const stretch = () => `e.id, ${classKey('e.')} AS class, coalesce(e.category, 0) AS category, e.kind, e.surface, e.length_m, e.ways,
-  ${ROUTES_ON} AS routes, ST_AsGeoJSON(e.geometry) AS shape`;
+  ${ROUTES_ON} AS routes, ST_AsWKB(e.geometry) AS shape`;
 /** What it knows of a piece of one: `shape` is where the piece's line comes from. */
 const pieceOf = (shape) => `p.edge_id, ${colourings().gradient.sql} AS steep, round(p.gradient_pct, 1) AS gradient_pct, p.length_m,
-  ${ROUTES_ON} AS routes, ST_AsGeoJSON(${shape}) AS shape`;
+  ${ROUTES_ON} AS routes, ST_AsWKB(${shape}) AS shape`;
 
 async function drawNet() {
   const started = performance.now();
-  const rows = await sql(`SELECT ${stretch()} FROM edge e WHERE ${within('e.')}`);
+  const rows = await plainSql(`SELECT ${stretch()} FROM edge e WHERE ${within('e.')}`);
   setData('net', collection(rows));
   return { count: rows.length, ms: performance.now() - started };
 }
@@ -126,22 +127,19 @@ const drawn = (problem) => status(!problem ? ''
 
 /** The table under "Network in view": DuckDB adds up what the map's box holds. It is the map's legend too. */
 async function drawStats() {
-  const b = map.getBounds();
-  const box = `ST_MakeEnvelope(${b.getWest()}, ${b.getSouth()}, ${b.getEast()}, ${b.getNorth()})`;
   const colouring = colourings()[state.colouring];
   const key = state.colouring === 'class' ? classKey('e.') : colouring.sql;
   // Of the wider network, where the map shows it and has it; else of the routes' own.
   const all = wide() && cellsInView().every(cellRead);
   const started = performance.now();
   // By piece: a piece of the routes' own network has its line; of the wider network, a piece counts if its edge is in view.
-  const rows = colouring.byPiece
-    ? await sql(`
-        SELECT ${key} AS key, sum(p.length_m) / 1000 AS km
-        FROM ${all ? 'trail_piece' : 'piece'} p JOIN ${all ? 'trail' : 'edge'} e ON e.id = p.edge_id
-        WHERE ${within('e.')} AND ST_Intersects(${all ? 'e' : 'p'}.geometry, ${box}) GROUP BY 1`)
-    : await sql(`
-        SELECT ${key} AS key, sum(e.length_m) / 1000 AS km
-        FROM ${all ? 'trail' : 'edge'} e WHERE ${within('e.')} AND ST_Intersects(e.geometry, ${box}) GROUP BY 1`);
+  const from = colouring.byPiece
+    ? `${all ? 'trail_piece' : 'piece'} p JOIN ${all ? 'trail' : 'edge'} e ON e.id = p.edge_id WHERE ${within('e.')}`
+    : `${all ? 'trail' : 'edge'} e WHERE ${within('e.')}`;
+  const { condition, run } = await inView(from, `${colouring.byPiece && !all ? 'p' : 'e'}.geometry`);
+  const rows = await run(`
+    SELECT ${key} AS key, sum(${colouring.byPiece ? 'p' : 'e'}.length_m) / 1000 AS km
+    FROM ${from} AND ${condition} GROUP BY 1`);
   const ms = performance.now() - started;
 
   const table = $('stats');

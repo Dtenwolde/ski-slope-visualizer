@@ -16,8 +16,11 @@
 //   credits     for the map's ⓘ: what it fetches besides the shapes on the map
 //   examples    [{ label, text }] for the SQL console; text is SQL, or an async function that returns some
 //   mount()     the markup is in the page: wire it up. Nothing can be queried yet.
-//   first()     the engine and the map are ready: read and draw what the first picture
-//               needs, and bring back what the address carries
+//   read()      the engine is ready, the map perhaps not yet: read the tables the first
+//               picture is drawn from. The spatial extension is not loaded yet: plainSql()
+//   first()     the map is ready too, and read() is done: draw the first picture, and bring
+//               back what the address carries. What the picture itself takes is asked with
+//               plainSql() (core/db.js), so that it does not wait for the spatial extension
 //   rest()      everything that can wait until after the first picture
 //   everything()  resolves once every table is there: a query in the console may be about any
 //   sync()      writes what the page shows into the address (core/url.js)

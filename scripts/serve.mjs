@@ -1,6 +1,11 @@
 // Static file server for web/, on this machine only.
 // It answers Range requests, which DuckDB-WASM uses to read parts of a Parquet file.
 //   node scripts/serve.mjs [folder] [port]
+//
+// Unlike GitHub Pages it does not stamp its answers with the time of a deploy, so the
+// service worker asks it for every file on every visit (web/sw.js), and a file edited here
+// is the file a reload shows. A walk-through that is about deploys gives it a stamp:
+// serve(folder, port, { deploy: { at: new Date() } }), and changes `at` to deploy again.
 import { createServer } from 'node:http';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
@@ -21,7 +26,7 @@ const TYPES = {
   '.parquet': 'application/vnd.apache.parquet',
 };
 
-export function serve(folder = 'web', port = 8080) {
+export function serve(folder = 'web', port = 8080, { deploy = null } = {}) {
   const root = resolve(folder);
   const server = createServer(async (request, response) => {
     try {
@@ -43,6 +48,7 @@ export function serve(folder = 'web', port = 8080) {
         'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream',
         'Accept-Ranges': 'bytes',
         'Cache-Control': 'no-cache',
+        ...(deploy && { 'Last-Modified': deploy.at.toUTCString() }),
       };
       const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.range ?? '');
       let start = 0, end = info.size - 1, code = 200;

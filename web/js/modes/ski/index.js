@@ -1,7 +1,7 @@
 // The ski mode: runs, lifts and ski areas, the weather on them, and routes from lift to
 // lift. What a mode has to offer the page is listed in ../../modes.js.
 import { $, h, when, swissTime } from '../../core/util.js';
-import { sql } from '../../core/db.js';
+import { plainSql, aheadOf } from '../../core/db.js';
 import { setData, setVisible } from '../../core/map.js';
 import { status, say, fact, firstLine } from '../../core/status.js';
 import { showView, onView } from '../../core/panel.js';
@@ -75,12 +75,15 @@ async function restore() {
   showView(initial.tab);          // the tab the link was made on, if it says
 }
 
-async function first() {
-  addLayers();
+async function read() {
   status('Reading the runs, lifts and ski areas…');
   await loadTables();
+}
+
+async function first() {
+  addLayers();
   // The depths are a snapshot from the day the data was built: say which day.
-  const [snow] = await sql("SELECT strftime(max(snow_measured_on), '%-d %B %Y') AS day FROM ski_areas");
+  const [snow] = await plainSql("SELECT strftime(max(snow_measured_on), '%-d %B %Y') AS day FROM ski_areas");
   if (snow.day) $('areas').tHead.rows[0].cells[3].title += `, on ${snow.day}`;
   await Promise.all([drawLifts(), drawAreas(), refresh()]);
   await restore();
@@ -119,6 +122,7 @@ async function startWeather() {
 // asked for at once, and the tables made of them one after the other: a link with a
 // route in it gets the places first, any other the tables a click is likeliest to need.
 async function rest() {
+  aheadOf('json', 'duckpgq');              // the forecast is read as JSON, the graph is DuckPGQ's
   fetchRest();
   const linkUp = () => startGraph().then(restoreRoute);
   const tables = () => late.everything.start().catch((error) => say('data', `Not everything could be read: ${firstLine(error)}`, true));
@@ -143,6 +147,7 @@ export default {
   ],
   examples: EXAMPLES,
   mount,
+  read,
   first,
   rest,
   everything: () => late.everything.need(),

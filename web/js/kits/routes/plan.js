@@ -1,6 +1,6 @@
 // The plan view: stops on the map, the shortest way through them over the signposted
 // network, its heights and its GPX file.
-import { $, h, fmt, metres, bounds, spell } from '../../core/util.js';
+import { $, h, fmt, metres, bounds, spell, shapeOf } from '../../core/util.js';
 import { setData, hover, fitTo } from '../../core/map.js';
 import { say, fact, firstLine } from '../../core/status.js';
 import { showView } from '../../core/panel.js';
@@ -73,7 +73,7 @@ function legTitle(leg) {
 }
 /** One step of the way. Pointing at it shows its stretch on the map. */
 function legItem(leg) {
-  const point = () => hover(leg.shapes.map((shape) => ({ type: 'Feature', geometry: JSON.parse(shape), properties: {} })));
+  const point = () => hover(leg.shapes.map((shape) => ({ type: 'Feature', geometry: shapeOf(shape), properties: {} })));
   return h('li', { tabindex: 0, onmouseenter: point, onmouseleave: () => hover(), onfocus: point, onblur: () => hover() },
     legTitle(leg), ' ', h('small', {}, [metres(leg.length_m), rise(leg), spell(leg.seconds)].filter(Boolean).join(', ')));
 }
@@ -116,7 +116,7 @@ export async function updatePlan({ fit = false } = {}) {
     fact('plan', `last ${config.trip}: ${fmt(performance.now() - started)} ms, of which ${fmt(total(found, 'searchMs'))} ms finding the way `
       + `(DuckPGQ ANY SHORTEST, shortest to within about ${pieceLength()} m per stretch)`
       + `${config.wider ? `, ${fmt(total(found, 'readMs'))} ms reading the regions it runs through` : ''} and ${fmt(total(found, 'shapesMs'))} ms for its lines and heights`);
-    const features = found.flatMap((part) => part.hops.map((hop) => ({ type: 'Feature', geometry: JSON.parse(hop.shape), properties: {} })));
+    const features = found.flatMap((part) => part.hops.map((hop) => ({ type: 'Feature', geometry: shapeOf(hop.shape), properties: {} })));
     setData('way', { type: 'FeatureCollection', features });
     wayProfile($('route-chart'), parts, {
       noun: config.trip,

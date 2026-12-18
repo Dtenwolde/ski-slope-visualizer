@@ -1,5 +1,5 @@
 // The ski mode's tables, made out of its data files (scripts/ski/export.sql).
-import { sql, withFile } from '../../core/db.js';
+import { sql, plainSql, withFile } from '../../core/db.js';
 import { dataFiles } from '../../core/files.js';
 import { later } from '../../core/later.js';
 import { ID } from './state.js';
@@ -17,17 +17,18 @@ FIRST_FILES.forEach(ahead);                // on their way while the engine star
 /** Starts fetching the files that follow the first picture: all at once, each made into its table when it is needed. */
 export const fetchRest = () => LATER_FILES.forEach(ahead);
 
-/** Runs a statement on one of the data files: `statement` is given what to put after FROM. */
-const read = async (name, statement) =>
-  withFile(`${name}.parquet`, await file(name), (path) => sql(statement(`read_parquet('${path}')`)));
+/** Runs a statement on one of the data files: `statement` is given what to put after FROM. `run`: sql, or plainSql for the first tables. */
+const read = async (name, statement, run = sql) =>
+  withFile(`${name}.parquet`, await file(name), (path) => run(statement(`read_parquet('${path}')`)));
 
 // What the forecast and the avalanche bulletin say about a run, once they have come in.
 const WEATHER_COLUMNS = "'unknown' AS frost, NULL::INTEGER AS avalanche_level";
+/** The tables of the first picture. None of it takes the spatial extension (plainSql). */
 export async function loadTables() {
-  await read('runs', (from) => `CREATE TABLE runs AS SELECT *, ${WEATHER_COLUMNS} FROM ${from}`);
-  await read('lifts', (from) => `CREATE TABLE lifts AS FROM ${from}`);
-  await read('ski_areas', (from) => `CREATE TABLE ski_areas AS FROM ${from}`);
-  await read('snow_stations', (from) => `CREATE TABLE snow_station AS FROM ${from}`);
+  await read('runs', (from) => `CREATE TABLE runs AS SELECT *, ${WEATHER_COLUMNS} FROM ${from}`, plainSql);
+  await read('lifts', (from) => `CREATE TABLE lifts AS FROM ${from}`, plainSql);
+  await read('ski_areas', (from) => `CREATE TABLE ski_areas AS FROM ${from}`, plainSql);
+  await read('snow_stations', (from) => `CREATE TABLE snow_station AS FROM ${from}`, plainSql);
   await createEmptyTables();
 }
 

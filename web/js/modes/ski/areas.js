@@ -1,6 +1,6 @@
 // The ski areas: the table of them, and one area's card with its snow and its forecast.
-import { $, h, fmt, degrees, collection, when, swissTime } from '../../core/util.js';
-import { sql } from '../../core/db.js';
+import { $, h, fmt, degrees, when, swissTime, points } from '../../core/util.js';
+import { sql, plainSql } from '../../core/db.js';
 import { map, setData, hover, mark } from '../../core/map.js';
 import { firstLine } from '../../core/status.js';
 import { showView } from '../../core/panel.js';
@@ -15,7 +15,7 @@ const SORTS = { name: 'a.name', km: 'a.downhill_km', snow_next_cm: 'w.snow_next_
 
 export async function drawAreas() {
   const { by, descending } = state.sort;
-  const rows = await sql(`
+  const rows = await plainSql(`
     SELECT a.id, a.name, a.canton, a.also_in, a.lon, a.lat, a.downhill_km AS km, a.snow_depth_cm, w.snow_next_cm
     FROM ski_areas a
     LEFT JOIN area_weather w ON w.ski_area_id = a.id
@@ -40,10 +40,9 @@ export async function drawAreas() {
 
 export async function drawSnowCircles() {
   const rows = await sql(`
-    SELECT a.id, a.name, w.snow_next_cm, w.snow_past_cm,
-           ST_AsGeoJSON(ST_Point(a.lon, a.lat)) AS shape
+    SELECT a.id, a.name, w.snow_next_cm, w.snow_past_cm, a.lon, a.lat
     FROM ski_areas a JOIN area_weather w ON w.ski_area_id = a.id`);
-  setData('snow', collection(rows));
+  setData('snow', points(rows));
 }
 
 const range = (lo, hi) => lo == null ? '–' : `${fmt(lo)} to ${fmt(hi)}`.replaceAll('-', '−');
