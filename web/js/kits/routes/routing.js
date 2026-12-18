@@ -9,10 +9,14 @@
 // A mode with a wider network (wider.js) finds its way over that: the graph is made of
 // every edge of the country (graph-wider.sql), and the lines of a way are read where the
 // way turns out to run.
+//
+// Where a visitor chooses what a trip may take (config.tiers), a WHERE inside the
+// repeated edge would say it; the build has none, so each narrower choice is a graph of
+// its own over a copy of the pieces it may take, made when it is first asked for.
 import { sql } from '../../core/db.js';
 import { fmt } from '../../core/util.js';
-import { firstLine } from '../../core/status.js';
-import { config, seconds } from './config.js';
+import { fact, firstLine } from '../../core/status.js';
+import { config, seconds, tierSteps } from './config.js';
 import { heightsOver, climb, legs, numbers } from './trail.js';
 import { fetchLinks, needLinks, placeStops, ensureAround, ensureEdges } from './wider.js';
 
@@ -24,7 +28,7 @@ const over = () => config.wider
 export const pieceLength = () => config.wider?.piece ?? 200;
 
 /** Waits for a part of the wider network to be read. If it cannot be, says why in words a visitor can use. */
-async function reading(regions) {
+export async function reading(regions) {
   try {
     return await regions;
   } catch (error) {
@@ -48,6 +52,30 @@ const loadPgq = once(async () => {
 });
 const graphText = once(async () => (await fetch(new URL(over().graph, import.meta.url))).text());
 
+// ---- What a trip may take. The last step takes every way: that is the graph itself.
+const narrowed = new Map();         // a step's key -> what makes its graph, once
+/** The graph that a step's ways are found over, and the table its edges are rows of: { graph, table, units, ms }. */
+export function graphOf(step) {
+  if (!step || step === tierSteps().at(-1)) return Promise.resolve({ graph: 'net', table: 'unit', ms: 0 });
+  if (!narrowed.has(step.key)) {
+    narrowed.set(step.key, once(async () => {
+      const started = performance.now();
+      const table = `unit_${step.key}`, graph = `net_${step.key}`;
+      await sql(`CREATE OR REPLACE TABLE ${table} AS SELECT src, dst, edge_id, seq, forward FROM unit WHERE category <= ${Number(step.upTo)}`);
+      await sql(`
+        CREATE OR REPLACE PROPERTY GRAPH ${graph}
+          VERTEX TABLES (stop)
+          EDGE TABLES (${table} SOURCE KEY (src) REFERENCES stop (id) DESTINATION KEY (dst) REFERENCES stop (id) LABEL piece)`);
+      const [{ units }] = await sql(`SELECT count(*) AS units FROM ${table}`);
+      const ms = performance.now() - started;
+      fact(`graph-${step.key}`, `${step.label} as a graph of their own, net_${step.key}: a copy of ${fmt(units)} edges, made in ${fmt(ms)} ms `
+        + '(this DuckPGQ build takes no WHERE inside a repeated edge)');
+      return { graph, table, units, ms };
+    }));
+  }
+  return narrowed.get(step.key)();
+}
+
 /**
  * Has everything fetched that the graph is made of, without making it: DuckPGQ, the
  * statements, and the edges of a wider network. The browser keeps them, so a graph that
@@ -59,10 +87,11 @@ export async function readyGraph() {
 }
 
 /**
- * Makes the graph. { stops, units, ms, linksMs, loadMs, tablesMs, componentsMs }: `linksMs`
- * is the wait for the wider network's edges, where there is one; `ms` is all that follows it.
+ * Makes the graph, and that of tier `from` where a visitor chooses what a trip may take.
+ * { stops, units, ms, linksMs, loadMs, tablesMs, componentsMs }: `linksMs` is the wait
+ * for the wider network's edges, where there is one; `ms` is all that follows it.
  */
-export async function buildGraph() {
+export async function buildGraph(from = 0) {
   const asked = performance.now();
   if (config.wider) await needLinks();
   const started = performance.now();
@@ -77,17 +106,21 @@ export async function buildGraph() {
     SELECT id, componentId AS component FROM weakly_connected_component('net', 'stop', 'piece')`);
   const [size] = await sql('SELECT (SELECT count(*) FROM stop) AS stops, (SELECT count(*) FROM unit) AS units');
   const done = performance.now();
+  await graphOf(tierSteps()[from]);
   return { ...size, ms: done - started, linksMs: started - asked, loadMs: loaded - started, tablesMs: made - loaded, componentsMs: done - made };
 }
 
-/** What to call a point on the network: the town it is in, or how far from the nearest one it lies and which way. */
-async function labelOf(lon, lat) {
+/**
+ * What to call a point on the network: the town it is in, or how far from the nearest one
+ * it lies and which way. `within`: how far from a town's middle still counts as in it.
+ */
+async function labelOf(lon, lat, within = 1500) {
   const [place] = await sql(`
     SELECT name, ST_Distance_Spheroid(ST_Point(lon, lat), ST_Point(${lon}, ${lat})) AS away_m,
            degrees(atan2((${lon} - lon) * cos(radians(lat)), ${lat} - lat)) AS bearing
     FROM place ORDER BY away_m LIMIT 1`);
   if (!place) return `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
-  if (place.away_m < 1500) return place.name;
+  if (place.away_m < within) return place.name;
   return `${fmt(place.away_m / 1000)} km ${COMPASS[Math.round(((place.bearing + 360) % 360) / 45) % 8]} of ${place.name}`;
 }
 
@@ -106,36 +139,72 @@ export async function nearestStop(lon, lat) {
 }
 
 /**
- * The shortest way from stop `a` to stop `b` along the stretches as they are signposted.
- * { found, linked, hops, legs, heights, ms, searchMs, readMs, shapesMs }: a hop is as much
- * of one stretch as the way takes, with its line in the direction of travel; `heights` has
- * for each hop its list of [metres along the hop, height]. `searchMs`: finding the path;
- * `readMs`: reading the regions it runs through, where the network comes in regions;
- * `shapesMs`: the lines and the heights of its stretches.
+ * A stop of the network by its number, once it has its place: { id, label, lon, lat }.
+ * Nobody pointed at it, so it is called by where it lies even close to a town: the corners
+ * of a round trip out of a town are then not all called by the town's name.
  */
-export async function findWay(a, b) {
+export async function stopNumbered(id) {
+  const [stop] = await sql(`SELECT id, lon, lat FROM stop WHERE id = ${Number(id)} AND lon IS NOT NULL`);
+  return stop ? { id: stop.id, lon: stop.lon, lat: stop.lat, label: await labelOf(stop.lon, stop.lat, 300) } : null;
+}
+
+/**
+ * The shortest way from stop `a` to stop `b` along the stretches as they are signposted:
+ * at tier `from` where a visitor chooses what a trip may take, or failing that at the
+ * easiest tier above it that has one.
+ * { found, linked, asked, tier, hops, legs, heights, ms, searchMs, readMs, shapesMs }:
+ * `asked` is the tier that was asked for and `tier` the one the way was found at (both
+ * undefined without tiers); a hop is as much of one stretch as the way takes, pieces `s0`
+ * to `s1` of it, with its line in the direction of travel; `heights` has for each hop its list of [metres along
+ * the hop, height]. `searchMs`: finding the path; `readMs`: reading the regions it runs
+ * through, where the network comes in regions; `shapesMs`: the lines and the heights of
+ * its stretches.
+ */
+export function findWay(a, b, from = 0) {
+  // A way that was found is kept: the same part comes up again when stops change places,
+  // and when round trips that share a corner are leafed through. What a way kept says of
+  // its times is nought.
+  const key = `${a} ${b} ${from}`;
+  const kept = ways.get(key);
+  if (kept) return kept.then((way) => ({ ...way, ms: 0, searchMs: 0, readMs: 0, shapesMs: 0 }));
+  const found = search(a, b, from);
+  ways.set(key, found);
+  if (ways.size > KEPT) ways.delete(ways.keys().next().value);
+  found.catch(() => ways.delete(key));
+  return found;
+}
+const ways = new Map(), KEPT = 60;
+
+async function search(a, b, from) {
   const started = performance.now();
+  const steps = tierSteps().length ? tierSteps().slice(from) : [undefined];
+  const asked = steps[0];
   const [{ linked }] = await sql(`
     SELECT (SELECT component FROM stop_component WHERE id = ${a})
          = (SELECT component FROM stop_component WHERE id = ${b}) AS linked`);
-  if (!linked) return { found: false, linked: false, ms: performance.now() - started };
+  if (!linked) return { found: false, linked: false, asked, ms: performance.now() - started };
   // edges(p) lists rowids of the edge table, each one piece of a stretch. Pieces of one
   // stretch that follow each other on the path become one hop: pieces s0 to s1 of it.
-  const path = await sql(`
-    WITH found AS (
-      SELECT es FROM GRAPH_TABLE (net
-        MATCH p = ANY SHORTEST (a:stop WHERE a.id = ${a})-[e:piece]->+(b:stop WHERE b.id = ${b})
-        COLUMNS (edges(p) AS es))),
-    taken AS (SELECT unnest(es) AS unit, generate_subscripts(es, 1) AS step FROM found),
-    piecewise AS (
-      SELECT t.step, u.edge_id, u.forward, u.seq,
-             t.step - row_number() OVER (PARTITION BY u.edge_id, u.forward ORDER BY t.step) AS island
-      FROM taken t JOIN unit u ON u.rowid = t.unit)
-    SELECT min(step) AS step, edge_id, forward, min(seq) AS s0, max(seq) AS s1
-    FROM piecewise GROUP BY edge_id, forward, island
-    ORDER BY step`);
+  let path = [], tier = asked;
+  for (tier of steps) {
+    const { graph, table } = await graphOf(tier);
+    path = await sql(`
+      WITH found AS (
+        SELECT es FROM GRAPH_TABLE (${graph}
+          MATCH p = ANY SHORTEST (a:stop WHERE a.id = ${a})-[e:piece]->+(b:stop WHERE b.id = ${b})
+          COLUMNS (edges(p) AS es))),
+      taken AS (SELECT unnest(es) AS unit, generate_subscripts(es, 1) AS step FROM found),
+      piecewise AS (
+        SELECT t.step, u.edge_id, u.forward, u.seq,
+               t.step - row_number() OVER (PARTITION BY u.edge_id, u.forward ORDER BY t.step) AS island
+        FROM taken t JOIN ${table} u ON u.rowid = t.unit)
+      SELECT min(step) AS step, edge_id, forward, min(seq) AS s0, max(seq) AS s1
+      FROM piecewise GROUP BY edge_id, forward, island
+      ORDER BY step`);
+    if (path.length) break;
+  }
   const searched = performance.now();
-  if (!path.length) return { found: false, linked: true, ms: searched - started };
+  if (!path.length) return { found: false, linked: true, asked, ms: searched - started };
   if (config.wider) await reading(ensureEdges(path.map((hop) => hop.edge_id)));
   const read = performance.now();
 
@@ -161,11 +230,11 @@ export async function findWay(a, b) {
     heights.push(along);
     const { up, down } = climb(along.filter(([, z]) => z != null));
     const carried = row.kind === 'carried';
-    return { edge_id: row.edge_id, forward: row.forward, kind: row.kind, surface: row.surface, carried, category: row.category,
+    return { edge_id: row.edge_id, forward: row.forward, s0: row.s0, s1: row.s1, kind: row.kind, surface: row.surface, carried, category: row.category,
       routes: row.routes ? row.routes.split(' ').map(Number) : [], length_m: row.length_m, up_m: up, down_m: down,
       seconds: seconds({ length_m: row.length_m, up_m: up, down_m: down, carried }), shape: row.shape };
   });
   const done = performance.now();
-  return { found: true, linked: true, hops, legs: legs(hops), heights,
+  return { found: true, linked: true, asked, tier, hops, legs: legs(hops), heights,
     ms: done - started, searchMs: searched - started, readMs: read - searched, shapesMs: done - read };
 }

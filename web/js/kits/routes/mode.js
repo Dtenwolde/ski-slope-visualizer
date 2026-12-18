@@ -8,20 +8,20 @@ import { setData, setVisible } from '../../core/map.js';
 import { status, say, firstLine } from '../../core/status.js';
 import { showView, onView } from '../../core/panel.js';
 import { initial, cameraGiven } from '../../core/url.js';
-import { config, configure } from './config.js';
+import { config, configure, usualTier } from './config.js';
 import { state, sync } from './state.js';
 import { openData, loadTables, late, fetchRest } from './tables.js';
 import { addLayers } from './layers.js';
 import { colourings } from './colourings.js';
 import { wireNetwork, refresh, setColouring, setShow, shows } from './network.js';
 import { wireRoutes, drawRoutes, showRoute, closeRoute, pickStage, setWay, cardGpx } from './routes-view.js';
-import { wirePlan, setPicking, startGraph, restorePlan, updatePlan, shownPlan,
+import { wirePlan, setPicking, startGraph, restorePlan, updatePlan, shownPlan, setTier, findRounds, turnRound,
   addStop, placeStop, removeStop, moveStop, clearPlan, startFromHere, gpx } from './plan.js';
 import { examples } from './examples.js';
 import { find } from './search.js';
 import { pointer } from './pointer.js';
 import { views, LAYERS, tables } from './panel.js';
-import { openWider, needCells } from './wider.js';
+import { openWider, needCells, keepCells } from './wider.js';
 import { readyGraph } from './routing.js';
 
 // The checkboxes behind "Layers", and the layers on the map that each one shows and hides.
@@ -116,6 +116,7 @@ async function rest() {
 export function routesMode(values) {
   configure(values);
   state.colouring = config.colouring;
+  state.tier = usualTier();
   const arrived = openData();
   if (config.wider) openWider(arrived);          // its files are counted with the mode's own
   return {
@@ -128,7 +129,8 @@ export function routesMode(values) {
       credits: config.credits,
       tables: tables(),
     },
-    credits: ['<a href="https://open-meteo.com/" title="Forecast">Open-Meteo</a> (CC BY 4.0)'],
+    credits: ['<a href="https://open-meteo.com/" title="Forecast">Open-Meteo</a> (CC BY 4.0)',
+      '<a href="https://www.bav.admin.ch/" title="Stops of public transport">Federal Office of Transport</a>'],
     examples: examples(),
     mount,
     read,
@@ -140,7 +142,8 @@ export function routesMode(values) {
     find,
     pointer,
     arrived,
+    keepArea: config.wider ? keepCells : undefined,     // its regions, for an area that is kept (core/keep.js)
     api: { state, showRoute, closeRoute, pickStage, setWay, cardGpx, setColouring, setShow,
-      addStop, placeStop, removeStop, moveStop, updatePlan, clearPlan, startFromHere, gpx, shownPlan },
+      addStop, placeStop, removeStop, moveStop, updatePlan, clearPlan, startFromHere, gpx, shownPlan, setTier, findRounds, turnRound },
   };
 }

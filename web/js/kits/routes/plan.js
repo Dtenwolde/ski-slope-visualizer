@@ -7,12 +7,16 @@ import { showView } from '../../core/panel.js';
 import { initial, cameraGiven } from '../../core/url.js';
 import { download } from '../../core/gpx.js';
 import { stopList } from '../../core/stops.js';
+import { savedTrips } from '../../core/saved.js';
 import { wayProfile, wayGpx } from '../../core/way.js';
-import { config, pace } from './config.js';
+import { config, pace, tierSteps, tierNamed } from './config.js';
 import { state, sync } from './state.js';
 import { late, routeTitle } from './tables.js';
 import { classOf, splitBar, surfaceBar } from './colourings.js';
 import { buildGraph, nearestStop, findWay, pieceLength } from './routing.js';
+import { findLoops } from './loops.js';
+import { twice } from './loops-rank.js';
+import { showTransit } from './transit.js';
 
 /** What a trip runs over, and what one way of that is called. */
 const over = () => config.wider?.over ?? 'signposted routes';
@@ -32,7 +36,7 @@ async function link() {
       await late.profiles.start();
     }
     await late.places.start();
-    const graph = await buildGraph();
+    const graph = await buildGraph(state.tier);
     state.graph = true;
     fact('graph', `${config.wider ? over() : 'the network'} as a graph of ${fmt(graph.stops)} stops and ${fmt(graph.units)} edges, built in ${fmt(graph.ms / 1000, 1)} s `
       + `(DuckPGQ: ${fmt(graph.loadMs)} ms to load it, ${fmt(graph.tablesMs)} ms for the tables, ${fmt(graph.componentsMs)} ms for the connected components`
@@ -61,6 +65,60 @@ const list = stopList({
   picking(on) { state.picking = on; },
   changed: (options) => updatePlan(options),
 });
+// ---- Round trips: found from the start, and leafed through (loops.js). Each is a trip
+// through four stops, start to start, so all else here treats it as any other trip.
+let rounds = null;          // those found last, each as its stops, for as long as one of them is what is planned
+const isRound = (stops) => stops.length > 2 && stops[0].id === stops.at(-1).id;
+const shownRound = () => rounds?.findIndex((round) => round.length === state.stops.length && round.every((stop, i) => stop.id === state.stops[i].id)) ?? -1;
+/** The controls for round trips, as the stops are now. `parts`: the ways of what is planned, once they are found. */
+function drawRounds(parts = []) {
+  if (!config.loops) return;
+  const stops = state.stops;
+  $('loop').hidden = !state.graph || !(stops.length === 1 || isRound(stops));
+  $('loop-label').textContent = stops.length === 1 ? 'Or a round trip from here, of about' : 'A round trip from A, of about';
+  const shown = shownRound();
+  if (shown < 0) rounds = null;         // the stops were changed by hand: what was found no longer leads anywhere
+  $('loop-nav').hidden = !rounds;
+  if (!rounds) return;
+  const again = twice(parts);
+  $('loop-which').textContent = `Round trip ${shown + 1} of ${rounds.length}${again >= 200 ? ` · ${metres(again)} of it twice` : ''}`;
+  $('loop-before').disabled = $('loop-next').disabled = rounds.length < 2;
+}
+
+/** Looks for round trips from the start of about so many hours, and shows the best of them. Gives what loops.js found. */
+export async function findRounds(hours = Number($('loop-hours').value)) {
+  const [start] = state.stops;
+  if (!config.loops || !start || !state.graph) return null;
+  const result = $('route-result'), button = $('loop-find');
+  $('loop-hours').value = hours;
+  button.disabled = true;
+  result.textContent = 'Looking for round trips…';
+  try {
+    const found = await findLoops(start, hours, state.tier);
+    fact('loops', `last round trips: ${fmt(found.ms)} ms, of which ${fmt(found.reachMs ?? 0)} ms for the ${fmt(found.reached)} stops within reach of the start, `
+      + `${fmt(found.cornersMs ?? 0)} ms for what lies within reach of the first corners and ${fmt(found.waysMs ?? 0)} ms for the ways of ${found.tried} triangles `
+      + `(DuckPGQ ANY SHORTEST, four searches); ${found.loops.length} kept`);
+    if (!found.loops.length) {
+      result.textContent = `No round trip of about ${hours} ${hours === 1 ? 'hour' : 'hours'} from here${config.tiers ? ` on ${tierSteps()[state.tier].label}` : ''}. `
+        + `Try another length${config.tiers && state.tier < tierSteps().length - 1 ? ', or accept more' : ''}.`;
+      return found;
+    }
+    rounds = found.loops.map((loop) => [start, ...loop.via, start]);
+    await list.set(rounds[0], { fit: true });
+    return found;
+  } catch (error) {
+    result.textContent = firstLine(error);
+    return null;
+  } finally {
+    button.disabled = false;
+  }
+}
+/** Shows another of the round trips found: the one `by` further on, round and round. */
+export function turnRound(by) {
+  if (!rounds || shownRound() < 0) return null;
+  return list.set(rounds[(shownRound() + by + rounds.length) % rounds.length], { fit: true });
+}
+
 export const setPicking = list.setPicking, addStop = list.add, placeStop = list.place, startFromHere = list.fromHere, removeStop = list.remove, moveStop = list.move, clearPlan = list.clear;
 
 const rise = (leg) => [leg.up_m >= 10 ? `${fmt(leg.up_m)} m up` : null, leg.down_m >= 10 ? `${fmt(leg.down_m)} m down` : null].filter(Boolean).join(', ');
@@ -81,6 +139,15 @@ const total = (legs, key) => legs.reduce((sum, leg) => sum + leg[key], 0);
 const letter = (i) => String.fromCharCode(65 + i);          // the stops' letters, as their pins have them
 
 let planned = null;       // the ride or hike on the map, { stops, parts }, for the GPX file
+let saved = null;         // the trips kept on this device, and the button that keeps this one (core/saved.js)
+/** What a trip kept on this device is called, and what is said of it. */
+function describeTrip() {
+  if (!planned) return null;
+  const { stops, parts } = planned;
+  const legs = parts.filter((part) => part.found).flatMap((part) => part.legs);
+  return { name: isRound(stops) ? `Round trip from ${stops[0].label}` : `${stops[0].label} to ${stops.at(-1).label}`,
+    about: `${metres(total(legs, 'length_m'))}, about ${spell(total(legs, 'seconds'))}`, kind: config.routes.replace(/ routes$/, '') };
+}
 /** What is planned and shown, if there is anything: { stops, parts }. */
 export const shownPlan = () => planned;
 /** What is planned as GPX: a waypoint per stop and a track per part (core/way.js). */
@@ -91,6 +158,7 @@ export async function updatePlan({ fit = false } = {}) {
   const result = $('route-result'), steps = $('route-steps');
   const stops = state.stops;
   sync();
+  drawRounds();
   steps.replaceChildren();
   surfaceBar($('route-bar'), $('route-keys'), {});
   if (config.categories) {
@@ -99,18 +167,20 @@ export async function updatePlan({ fit = false } = {}) {
   }
   wayProfile($('route-chart'), [], {});
   planned = null;
+  saved?.draw();
   $('route-note').hidden = true;
   $('route-gpx').hidden = true;
   hover();
   setData('way');
+  showTransit($('route-transit'), null);
   if (!stops.length) { result.textContent = ''; return null; }
   if (!state.graph) { result.textContent = 'The network is still being linked up…'; return null; }
-  if (stops.length === 1) { result.textContent = `Add an end for a ${config.trip}.`; return null; }
+  if (stops.length === 1) { result.textContent = `Add an end for a ${config.trip}${config.loops ? ', or ask for a round trip' : ''}.`; return null; }
   try {
     const started = performance.now();
     const parts = [];
     for (let i = 0; i + 1 < stops.length; i++) {
-      parts.push(stops[i].id === stops[i + 1].id ? { found: false, same: true } : await findWay(stops[i].id, stops[i + 1].id));
+      parts.push(stops[i].id === stops[i + 1].id ? { found: false, same: true } : await findWay(stops[i].id, stops[i + 1].id, state.tier));
     }
     const found = parts.filter((part) => part.found);
     fact('plan', `last ${config.trip}: ${fmt(performance.now() - started)} ms, of which ${fmt(total(found, 'searchMs'))} ms finding the way `
@@ -128,10 +198,16 @@ export async function updatePlan({ fit = false } = {}) {
       label: (part) => `${letter(parts.indexOf(part))}–${letter(parts.indexOf(part) + 1)}`,
     });
     if (found.length) planned = { stops: [...stops], parts };
+    saved?.draw();
+    drawRounds(parts);
+    // by public transport to the first stop, and back from the last (transit.js); the result does not wait for it
+    if (found.length) showTransit($('route-transit'), { from: [stops[0].lon, stops[0].lat], to: [stops.at(-1).lon, stops.at(-1).lat] });
     $('route-note').hidden = $('route-gpx').hidden = !found.length;
 
+    // a way that takes more than was accepted says so
+    const harder = found.filter((part) => part.tier !== part.asked);
     const remark = (part) => part.same ? 'Both stops are the same place.'
-      : part.found ? null
+      : part.found ? (part.tier === part.asked ? null : `No way on ${part.asked.label}. The easiest way takes ${part.tier.adds}.`)
       : !part.linked ? `No ${one()} connects these two places.`
       : config.wider ? 'No way was found between these two places.'
       : 'No way along the routes as they are signposted: some run one way only. Try the other direction.';
@@ -141,6 +217,10 @@ export async function updatePlan({ fit = false } = {}) {
     result.textContent = [
       several ? null : remark(parts[0]),
       several && missing ? `${missing} of ${parts.length} parts ${missing === 1 ? 'has' : 'have'} no way.` : null,
+      several && harder.length
+        ? `${harder.length} of ${parts.length} parts ${harder.length === 1 ? 'has' : 'have'} no way on ${harder[0].asked.label} and ${harder.length === 1 ? 'takes' : 'take'} ${
+          tierSteps()[Math.max(...harder.map((part) => tierSteps().indexOf(part.tier)))].adds}.`
+        : null,
       found.length
         ? `${metres(total(all, 'length_m'))}${several ? ' in all' : ''}, about ${spell(total(all, 'seconds'))}: ${fmt(total(all, 'up_m'))} m up, ${fmt(total(all, 'down_m'))} m down.`
         : null].filter(Boolean).join(' ');
@@ -166,7 +246,8 @@ export async function updatePlan({ fit = false } = {}) {
       const title = several ? `${stops[i].label} to ${stops[i + 1].label}` : 'Steps';
       if (!part.found) return several ? h('div', { class: 'part' }, h('b', {}, title), h('small', {}, remark(part))) : null;
       const about = [several ? `${metres(total(part.legs, 'length_m'))}, about ${spell(total(part.legs, 'seconds'))}` : null,
-        `${part.legs.length} ${part.legs.length === 1 ? 'step' : 'steps'}`];
+        `${part.legs.length} ${part.legs.length === 1 ? 'step' : 'steps'}`,
+        several && part.tier !== part.asked ? `takes ${part.tier.adds}` : null];
       return h('details', { class: 'part', open },
         h('summary', {}, h('b', {}, title), h('small', {}, about.filter(Boolean).join(' · '))),
         h('ol', {}, ...part.legs.map(legItem)));
@@ -182,6 +263,14 @@ export async function updatePlan({ fit = false } = {}) {
   }
 }
 
+/** Sets what a trip may take, by the key of one of the mode's tiers, and finds the way again. */
+export function setTier(key) {
+  if (!config.tiers) return null;
+  state.tier = tierNamed(key);
+  $('tier').value = state.tier;
+  return updatePlan();
+}
+
 /** Brings back the stops that the address carries, once the network is linked up. */
 export async function restorePlan() {
   if (!state.graph || !initial.stops) return;
@@ -195,10 +284,25 @@ export async function restorePlan() {
 
 /** The controls of the plan view, once its markup is in the page. */
 export function wirePlan() {
-  $('route-note').textContent = `The shortest way over ${over()}. Times are rough: ${pace()}, no breaks.`;
+  $('route-note').textContent = `The shortest way over ${config.tiers ? 'the trails you accept' : over()}. Times are rough: ${pace()}, no breaks.`;
+  if (config.tiers) {
+    // What a trip may take: the address says it where it is not the usual.
+    state.tier = tierNamed(initial.tier);
+    for (const [i, step] of tierSteps().entries()) $('tier').append(h('option', { value: i }, step.label));
+    $('tier').value = state.tier;
+    $('tier').addEventListener('change', (event) => setTier(tierSteps()[event.target.value].key));
+  }
+  if (config.loops) {
+    for (const hours of config.loops.hours) $('loop-hours').append(h('option', { value: hours }, `${hours} ${hours === 1 ? 'hour' : 'hours'}`));
+    $('loop-hours').value = config.loops.usual;
+    $('loop-find').addEventListener('click', () => findRounds());
+    $('loop-before').addEventListener('click', () => turnRound(-1));
+    $('loop-next').addEventListener('click', () => turnRound(1));
+  }
   $('route-gpx').addEventListener('click', () => {
     const text = gpx();
     if (text) download(text, `${config.file}-${config.trip}.gpx`);
   });
   list.wire();
+  saved = savedTrips({ describe: describeTrip });
 }

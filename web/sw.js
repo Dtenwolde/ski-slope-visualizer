@@ -11,12 +11,19 @@
 //   map style and tile lists   the newest, else the copy kept
 //   map tiles, fonts, symbols  kept as they are looked at, the oldest dropped beyond MAX_TILES
 //   photos, the national map   likewise, in a store of their own: looking at them does not push the map out
+//   an area that was kept      its tiles, fonts and symbols, in a store that is never trimmed, until the
+//                              visitor drops the area (js/core/keep.js)
 //   forecast and bulletin      the newest, else the last answer kept; the page says how old it is
 //
 // The names begin with "ski-" because every site at this origin shares one store. Change
 // the number in a name to drop what an earlier version kept.
 const SHELL = 'ski-shell-v2', LIBS = 'ski-libs-v1', MAP = 'ski-map-v1', TILES = 'ski-tiles-v1', PICTURES = 'ski-pictures-v1', WEATHER = 'ski-weather-v1';
 const KEPT_BY_THE_PAGE = 'ski-data';            // js/core/files.js
+// The areas a visitor has kept for use without a connection (js/core/keep.js): the map of
+// a valley down to its finest level, fetched on purpose. What is looked at afterwards
+// goes into TILES and PICTURES and is trimmed there; nothing is ever trimmed here. The
+// page puts the list of the areas into this store too, and takes out what a dropped area held.
+const AREAS = 'ski-areas-v1';
 const MAX_TILES = 1500, MAX_PICTURES = 1500;
 const WAIT_MS = 3000;
 
@@ -39,7 +46,7 @@ function rule(url) {
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil((async () => {
-  const mine = [SHELL, LIBS, MAP, TILES, PICTURES, WEATHER, KEPT_BY_THE_PAGE];
+  const mine = [SHELL, LIBS, MAP, TILES, PICTURES, WEATHER, KEPT_BY_THE_PAGE, AREAS];
   for (const name of await caches.keys()) {
     if (name.startsWith('ski-') && !mine.includes(name)) await caches.delete(name);
   }
@@ -84,10 +91,14 @@ const puts = {};                                 // how many answers each store 
 // the parts of the engine ahead of the engine (the 'ahead' message), which then asks for
 // them itself.
 const coming = new Map();
-/** The copy kept, if there is one; else from the network, and kept. `most`: how many the store holds, if it is limited. */
+/**
+ * The copy kept, if there is one; else from the network, and kept. `most`: how many the
+ * store holds, if it is limited. What such a store does not hold, or no longer, an area
+ * that was kept may: it is asked before the network is.
+ */
 async function kept(request, name, most, event) {
   const cache = await caches.open(name);
-  const held = await cache.match(request);
+  const held = await cache.match(request) ?? (most ? await caches.match(request, { cacheName: AREAS, ignoreVary: true }) : undefined);
   if (held) return held;
   const shared = name === LIBS;
   let answer = shared ? coming.get(request.url) : null;
@@ -111,6 +122,35 @@ async function trim(cache, most) {
   for (const request of keys.slice(0, Math.max(0, keys.length - most))) await cache.delete(request);
 }
 
+/**
+ * One file of an area that is being kept: into the store of areas, out of the store it
+ * was looked at through if it is there, and from the network if not. Resolves with what
+ * became of it: { bytes, asked } (asked: the network was), { none } where there is no
+ * such tile (beyond the edge of a picture), or { failed, status, full } (full: the
+ * device has no room left).
+ */
+async function keepForArea(address) {
+  const how = rule(new URL(address));
+  if (!how?.most) return { none: true };          // only what a trimmed store holds needs keeping
+  const size = async (response) => (await response.blob()).size;
+  try {
+    const areas = await caches.open(AREAS);
+    const held = await areas.match(address, { ignoreVary: true });
+    if (held) return { bytes: await size(held), asked: false };
+    const seen = await caches.match(address, { cacheName: how.cache, ignoreVary: true });
+    if (seen) {
+      await areas.put(address, seen.clone());
+      return { bytes: await size(seen), asked: false };
+    }
+    const response = await fetch(address);
+    if (!response.ok) return [400, 404].includes(response.status) ? { none: true, asked: true } : { failed: true, status: response.status, asked: true };
+    await areas.put(address, response.clone());
+    return { bytes: await size(response), asked: true };
+  } catch (error) {
+    return { failed: true, full: error?.name === 'QuotaExceededError' };
+  }
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -130,6 +170,13 @@ self.addEventListener('message', (event) => {
       if (how?.cache !== LIBS) continue;
       event.waitUntil(kept(new Request(address), LIBS, null, event).then((response) => response.body?.cancel(), () => {}));
     }
+    return;
+  }
+  // A few files of an area that is being kept (intoAreas() in js/core/offline.js). The page
+  // sends them a few at a time and waits for the answer: that is the pace of the fetching.
+  if (event.data?.type === 'area') {
+    const [answer] = event.ports;
+    event.waitUntil(Promise.all(event.data.urls.map(keepForArea)).then((results) => answer?.postMessage({ results })));
     return;
   }
   if (event.data?.type !== 'keep') return;

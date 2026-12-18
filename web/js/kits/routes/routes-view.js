@@ -17,6 +17,7 @@ import { spotlight } from './layers.js';
 import { shows, shown, setShow } from './network.js';
 import { stageWays, endsOf, highestOf } from './ways.js';
 import { loadOutlook } from './outlook.js';
+import { showTransit } from './transit.js';
 
 const SORTS = { id: 'id', name: 'name', km: 'km', ascent_m: 'ascent_m', fitness: 'fitness', technique: 'technique' };
 const GRADES = [null, 'easy', 'medium', 'hard'];
@@ -176,6 +177,9 @@ async function drawShown({ fit = false } = {}) {
   $('card-gpx').hidden = !parts.length;
   $('card-gpx').textContent = picked ? `Download GPX of stage ${picked.nr}` : 'Download GPX';
 
+  // By public transport to where what is shown begins, and back from where it ends (transit.js). The card does not wait for it.
+  showTransit($('card-transit'), parts.length ? { from: endsOf(parts[0])[0], to: endsOf(parts.at(-1))[1], round: loop } : null);
+
   // The forecast: where what is shown begins, and at its highest point.
   const table = $('outlook'), note = $('outlook-note');
   table.hidden = true;
@@ -251,6 +255,7 @@ export async function showRoute(id, { fit = true, stage = null, back = false } =
   for (const box of ['card-facts', 'card-chart', 'card-bar', 'card-keys']) $(box).replaceChildren();
   $('card-stages-box').hidden = $('outlook').hidden = $('card-gpx').hidden = $('card-shown').hidden = $('card-loop').hidden = true;
   $('outlook-note').textContent = '';
+  showTransit($('card-transit'), null);
   if (fit && stage == null) fitTo([[route.west, route.south], [route.east, route.north]], { padding: 60, maxZoom: 14 });
   await drawCard({ fit });
   return true;

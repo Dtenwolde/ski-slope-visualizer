@@ -15,7 +15,7 @@ exec duckdb \
       CREATE TABLE route AS FROM '$data/routes.parquet';
       CREATE TABLE place AS FROM '$data/places.parquet';
       CREATE TABLE trail_cell AS FROM '$data/trails/cells.parquet';
-      CREATE TABLE trail_link AS SELECT id, a, b, parts::INTEGER AS parts, cell::INTEGER AS cell FROM '$data/trails/links.parquet';" \
+      CREATE TABLE trail_link AS SELECT id, a, b, parts::INTEGER AS parts, cell::INTEGER AS cell, category FROM '$data/trails/links.parquet';" \
   -f web/js/kits/routes/wider.sql \
   -c "INSERT INTO trail BY NAME FROM cell_edges('$data/trails/cell-*.parquet');
       INSERT INTO trail_piece FROM cell_pieces((SELECT list(cell) FROM trail_cell));" \

@@ -11,6 +11,7 @@
 // (How long it all takes: scripts/timing.mjs.)
 import { chromium } from 'playwright-core';
 import { serve } from '../../scripts/serve.mjs';
+import { standIn } from './forecast.mjs';
 
 const deploy = { at: new Date('2026-01-01T06:00:00Z') };
 const server = await serve('web', 0, { deploy });
@@ -19,6 +20,7 @@ const asked = [];                              // what this server was asked for
 server.on('request', (request) => asked.push(new URL(request.url, url).pathname));
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 const context = await browser.newContext({ viewport: { width: 1500, height: 950 } });
+await standIn(context);
 const problems = [], failures = [];
 const expect = (condition, what) => { if (!condition) failures.push(what); };
 const print = (title, value) => console.log(`\n## ${title}\n${typeof value === 'string' ? value : JSON.stringify(value, null, 1)}`);

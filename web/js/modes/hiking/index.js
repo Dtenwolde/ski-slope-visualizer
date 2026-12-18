@@ -38,6 +38,19 @@ export default routesMode({
         caution: 'An alpine trail can cross scree, snowfields and short climbing passages: for experienced mountain hikers with the equipment for it.' },
     ],
   },
+  // What a hiker accepts. Most hikes in the mountains are on mountain trails, and an alpine
+  // trail is another matter: a hike takes one only where its hiker says so, or where there
+  // is no other way, and then it says that it does.
+  tiers: {
+    usual: 'mountain',
+    steps: [
+      { key: 'hiking', upTo: 1, label: 'hiking trails only' },
+      { key: 'mountain', upTo: 2, label: 'hiking and mountain trails', adds: 'mountain trails' },
+      { key: 'alpine', upTo: 3, label: 'alpine trails too', adds: 'alpine trails' },
+    ],
+  },
+  // Round trips from a start: a morning's walk to a long day's hike.
+  loops: { hours: [1, 2, 3, 4, 5, 6, 8], usual: 3 },
   wider: {
     folder: 'trails',
     zoom: 11,

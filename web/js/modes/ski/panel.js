@@ -77,8 +77,10 @@ const ROUTE = `<p class="note">From one lift or run to another, through as many 
 <p id="route-note" class="note" hidden>Times are rough: a lift at its ride time, skiing at a steady 20 km/h, no queues or breaks.</p>
 <div id="route-actions">
   <button id="route-gpx" type="button" hidden title="The route as a GPX track, for a watch or a map app">Download GPX</button>
+  <button id="route-save" type="button" hidden title="Keeps this route on this device, to bring it back later">Save</button>
   <button id="route-clear" type="button" hidden>Clear the route</button>
-</div>`;
+</div>
+<details id="saved" hidden><summary></summary><ul></ul></details>`;
 
 export const VIEWS = [
   { key: 'areas', label: 'Ski areas', html: AREAS },

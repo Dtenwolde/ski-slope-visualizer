@@ -1,7 +1,8 @@
 // The stops of a way across the map: their list in the panel, a pin for each on the map,
 // and the button that makes the next click on the map a stop. A stop is dragged to
 // another place on the map by its pin, and to another place in the order by its grip in
-// the list. Finding the way through them is the mode's business.
+// the list. Finding the way through them is the mode's business. A way whose last stop is
+// its first is a round trip: that stop has no pin of its own, and goes where the start goes.
 import { $, h } from './util.js';
 import { map, pin, CLICK } from './map.js';
 import { showView } from './panel.js';
@@ -47,6 +48,9 @@ export function stopList({ view, stops, max = 8, nearest, far, farFromHere, pick
     await picking(on);
   }
 
+  /** Whether the way comes back to where it starts. */
+  const round = () => stops.length > 2 && stops[0].id === stops.at(-1).id;
+
   function draw() {
     const count = stops.length;
     $('stops').replaceChildren(...stops.map((stop, i) => h('li', {},
@@ -54,7 +58,7 @@ export function stopList({ view, stops, max = 8, nearest, far, farFromHere, pick
       h('button', { type: 'button', class: 'out', title: 'Take this stop out', 'aria-label': `Take stop ${letter(i)} out`, onclick: () => remove(i) }, '×'))));
     stops.forEach((stop, i) => {
       pins[i] ??= pin(letter(i), (lon, lat) => place(i, lon, lat));
-      pins[i].show(stop.lon, stop.lat);
+      if (round() && i === count - 1) pins[i].hide(); else pins[i].show(stop.lon, stop.lat);
     });
     pins.slice(count).forEach((marker) => marker.hide());
     drawAdd();
@@ -77,6 +81,7 @@ export function stopList({ view, stops, max = 8, nearest, far, farFromHere, pick
       draw();                              // a dragged pin goes back to where it was
       return;
     }
+    if (round() && index === 0) stops[stops.length - 1] = stop;       // a round trip stays one
     stops[index] = stop;
     draw();
     await setPicking(on && stops.length === 1);     // after the start, the next click is the end
@@ -105,6 +110,15 @@ export function stopList({ view, stops, max = 8, nearest, far, farFromHere, pick
     stops.splice(index, 1);
     draw();
     return changed({});
+  }
+
+  /** Puts these stops in the place of all there were, and has the way found. */
+  async function set(list, { fit = false } = {}) {
+    showView(view);
+    stops.splice(0, stops.length, ...list.slice(0, max));
+    draw();
+    await setPicking(false);
+    await changed({ fit });
   }
 
   /** Puts stop `from` at place `to` in the order, and has the way found again. */
@@ -189,5 +203,5 @@ export function stopList({ view, stops, max = 8, nearest, far, farFromHere, pick
     drawAdd();
   }
 
-  return { wire, draw, setPicking, place, add, fromHere, remove, move, clear, restore };
+  return { wire, draw, setPicking, place, add, set, fromHere, remove, move, clear, restore };
 }

@@ -14,6 +14,14 @@
 //               { label, head, note, none, classes: [{ key, label, colour, caution }] } for a
 //               colouring of its own; `key` is the number in the data, `none` what a way
 //               without one is, `caution` what a trip over such a way is told, if anything
+//   tiers       what a visitor may accept of those categories on a trip, from least to
+//               most, or null: { usual, steps: [{ key, upTo, label, adds }] }. `upTo` is the
+//               hardest category a step takes, `key` what the address calls it, `label`
+//               what it is called after "I accept", `adds` what it takes that the step
+//               before does not; `usual` is the key of the step a trip begins with. The
+//               last step takes every way.
+//   loops       round trips are found from a start, or null: { hours, usual }, the lengths
+//               to choose from in hours and the one to begin with
 //   wider       a wider network than the routes' own, of every signposted way, that trips
 //               are planned over and that is read region by region (wider.js), or null:
 //               { folder, zoom, piece, one, over, source }: the folder inside the mode's
@@ -30,13 +38,23 @@
 //   town        a town on the network, for the SQL console's graph example
 export const config = {};
 const KEYS = ['id', 'title', 'routes', 'search', 'source', 'credits', 'classes', 'technique', 'singleTrails', 'gradient',
-  'colouring', 'categories', 'wider', 'trip', 'moving', 'speed', 'timed', 'caveat', 'creator', 'file', 'town'];
+  'colouring', 'categories', 'tiers', 'loops', 'wider', 'trip', 'moving', 'speed', 'timed', 'caveat', 'creator', 'file', 'town'];
 
 /** Takes what a mode says of itself. A mode that leaves something out does not start. */
 export function configure(values) {
   const missing = KEYS.filter((key) => !Object.hasOwn(values, key));
   if (missing.length) throw new Error(`A mode of signposted routes has to say its ${missing.join(', ')}.`);
   return Object.assign(config, values);
+}
+
+/** What a visitor may accept on a trip, from least to most: none where the mode has no such choice. */
+export const tierSteps = () => config.tiers?.steps ?? [];
+/** Which of those steps a trip begins with: its place among them. */
+export const usualTier = () => Math.max(0, tierSteps().findIndex((step) => step.key === config.tiers?.usual));
+/** The place of the step that the address calls `key`, or the usual one. */
+export function tierNamed(key) {
+  const found = tierSteps().findIndex((step) => step.key === key);
+  return found < 0 ? usualTier() : found;
 }
 
 /**

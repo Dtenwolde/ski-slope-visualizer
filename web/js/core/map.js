@@ -54,6 +54,37 @@ export function credit(custom) {
 // Under the first label layer, so that place names stay readable.
 const labels = () => map.getStyle().layers.find((l) => l.type === 'symbol')?.id;
 
+/**
+ * Holds the middle of the map to the ground while the map moves by itself, and after.
+ *
+ * A zoom level says how large the ground at the middle of the map is drawn, so the map
+ * has to know how high that ground is. When MapLibre 5.24 moves the camera by itself
+ * (flyTo, easeTo, fitBounds), it reckons that height for every frame and then writes the
+ * state the move began with over it, and it never lifts the hold it puts on the height
+ * for the move. The middle then stays as high as where the move began, and the picture
+ * comes out too large or too small by the difference: a flight to a view from zoom 14
+ * of a place 400 m higher shows it an eighth too large, and a route that was to fill
+ * the map runs off its edges.
+ *
+ * A move by hand is left as MapLibre has it: the height is held while the map is
+ * dragged, so that the picture does not swell and shrink over every ridge.
+ */
+function keepToTheGround() {
+  let unaided = false;                 // the map is moving, and no hand moved it
+  map.on('movestart', (event) => { unaided = !event.originalEvent; });
+  map.on('moveend', () => { unaided = false; });
+  map.transformCameraUpdate = (next) => {
+    const ground = unaided && map.isEasing() ? map.queryTerrainElevation(next.center) : null;
+    return ground == null ? {} : { elevation: ground };
+  };
+  // Where the ground at the end of a move was not loaded yet, once it is. A jump to where
+  // the map is already sets the height, and changes nothing else.
+  map.on('idle', () => {
+    const ground = map.queryTerrainElevation(map.getCenter());
+    if (ground != null && Math.abs(ground - map.getCenterElevation()) > 5) map.jumpTo({ center: map.getCenter() });
+  });
+}
+
 /** The terrain, and the layers every mode shares: what the SQL console draws and what the panel points at. */
 export function addBaseLayers() {
   map.addSource('dem', {
@@ -63,6 +94,7 @@ export function addBaseLayers() {
     attribution: '<a href="https://mapterhorn.com/attribution">© Mapterhorn</a>',
   });
   map.setTerrain({ source: 'dem', exaggeration: 1.3 });
+  keepToTheGround();
   addSource('query');
   addSource('hover');
   const add = (layer) => map.addLayer(layer, labels());

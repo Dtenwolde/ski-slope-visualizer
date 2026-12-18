@@ -55,6 +55,7 @@ const routes = () => `<p id="map-keys" class="keys" hidden></p>
     <thead><tr><th>Day</th><th>Sky</th><th title="Rain or snow over the day in mm, at the wetter of the two places">mm</th><th title="Lowest and highest temperature at the start">Start</th><th title="Lowest and highest temperature at the highest point">Top</th><th title="Strongest gust of the day at either place, km/h">Gusts</th></tr></thead>
     <tbody></tbody>
   </table>
+  <div id="card-transit" class="transit" hidden></div>
   <div id="card-actions" class="actions">
     <button id="card-gpx" type="button" hidden title="As a GPX track, for a GPS device or a map app">Download GPX</button>
   </div>
@@ -76,6 +77,15 @@ const plan = () => `<p class="note">${config.wider
 <ol id="stops"></ol>
 <button id="add-stop" type="button" class="end"><b>A</b><span>Add a start</span></button>
 <button id="from-here" type="button" hidden title="The point on the network nearest to you. Your position stays in this browser.">Start from where I am</button>
+${config.tiers ? '<label class="field"><span>I accept</span>\n  <select id="tier"></select>\n</label>' : ''}
+${config.loops ? `<div id="loop" class="field" hidden><span id="loop-label"></span>
+  <div class="pair"><select id="loop-hours" aria-labelledby="loop-label"></select><button id="loop-find" type="button">Find round trips</button></div>
+</div>
+<div id="loop-nav" class="pager" hidden>
+  <button id="loop-before" type="button" title="The round trip before this one" aria-label="The round trip before this one">‹</button>
+  <span id="loop-which" role="status"></span>
+  <button id="loop-next" type="button" title="The next round trip" aria-label="The next round trip">›</button>
+</div>` : ''}
 <div id="route-result" role="status"></div>
 <div id="route-bar" class="split" role="img" hidden></div>
 <p id="route-keys" class="keys" hidden></p>
@@ -83,10 +93,13 @@ ${config.categories ? '<div id="route-cats" class="split" role="img" hidden></di
 <div id="route-chart" class="chart" hidden></div>
 <div id="route-steps"></div>
 <p id="route-note" class="note" hidden></p>
+<div id="route-transit" class="transit" hidden></div>
 <div id="route-actions" class="actions">
   <button id="route-gpx" type="button" hidden title="The ${config.trip} as a GPX track, for a GPS device or a map app">Download GPX</button>
+  <button id="route-save" type="button" hidden title="Keeps this ${config.trip} on this device, to bring it back later">Save</button>
   <button id="route-clear" type="button" hidden>Clear the ${config.trip}</button>
-</div>`;
+</div>
+<details id="saved" hidden><summary></summary><ul></ul></details>`;
 
 export const views = () => [
   { key: 'routes', label: 'Routes', html: routes() },
@@ -98,5 +111,5 @@ export const LAYERS = '<label class="check"><input type="checkbox" id="layer-pla
 
 /** What the SQL console says there is to ask. */
 export const tables = () => config.wider
-  ? 'Tables: route, stage, stage_edge, edge, piece, profile, junction, place; of the wider network trail_cell, trail_link, and of the regions read so far trail, trail_piece; stop, unit; views: route_shape, trail_profile; property graph: net, over the wider network.'
-  : 'Tables: route, stage, stage_edge, edge, piece, profile, junction, place, stop, unit; view: route_shape; property graph: net.';
+  ? 'Tables: route, stage, stage_edge, edge, piece, profile, junction, place; of the wider network trail_cell, trail_link, and of the regions read so far trail, trail_piece; stop, unit; transit_stop once public transport has been shown; views: route_shape, trail_profile; property graph: net, over the wider network.'
+  : 'Tables: route, stage, stage_edge, edge, piece, profile, junction, place, stop, unit; transit_stop once public transport has been shown; view: route_shape; property graph: net.';

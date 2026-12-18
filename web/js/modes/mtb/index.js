@@ -19,6 +19,8 @@ export default routesMode({
   gradient: [5, 10, 15, 20],
   colouring: 'class',
   categories: null,
+  tiers: null,
+  loops: null,
   wider: null,
   trip: 'ride',
   moving: 'riding',

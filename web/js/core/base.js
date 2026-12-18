@@ -7,6 +7,9 @@
 //
 // The choice is in the address (base=…), so that a link opens on the same view, and the
 // one made by hand is remembered for the next visit.
+//
+// Over whichever of them is shown goes one more picture of swisstopo's, when it is asked
+// for: where the ground is steeper than 30 degrees, which is where avalanches start.
 import { map } from './map.js';
 import { $, h } from './util.js';
 import { initial, keep } from './url.js';
@@ -23,9 +26,15 @@ const BASES = {
           picture: (winter) => winter ? 'ch.swisstopo.pixelkarte-farbe-winter' : 'ch.swisstopo.pixelkarte-farbe', maxzoom: 19, drawn: true },
 };
 const DEFAULT = 'map';
-const tiles = (picture) => `https://wmts.geo.admin.ch/1.0.0/${picture}/default/current/3857/{z}/{x}/{y}.jpeg`;
+const tiles = (picture, format = 'jpeg') => `https://wmts.geo.admin.ch/1.0.0/${picture}/default/current/3857/{z}/{x}/{y}.${format}`;
 const COVERED = [5.140242, 45.398181, 11.47757, 48.230651];   // beyond this box there are no tiles
 const layerOf = (id) => `base-${id}`;
+
+// The slopes steeper than 30 degrees, in the five classes and colours of swisstopo's
+// picture (the classes are those the SLF recommends); the last is of everything steeper.
+const STEEP = { picture: 'ch.swisstopo.hangneigung-ueber_30', maxzoom: 17, opacity: 0.55,
+                classes: [{ from: 30, colour: '#f2e50a' }, { from: 35, colour: '#f46f24' }, { from: 40, colour: '#de055b' },
+                          { from: 45, colour: '#c889bb' }, { from: 50, colour: '#4b4b4b' }] };
 
 // Place names over a photo, as swisstopo's own photo map writes them.
 const OVER_A_PHOTO = { 'text-color': 'rgba(255, 255, 250, 1)', 'text-halo-color': 'rgba(48, 48, 48, 1)', 'text-halo-width': 1.5, 'text-halo-blur': 1 };
@@ -45,6 +54,26 @@ const buttons = Object.entries(BASES).map(([id, base]) => h('button', {
   type: 'button', role: 'radio', title: base.title, 'data-base': id, onclick: () => choose(id) }, base.label));
 $('base').replaceChildren(...buttons);
 said();
+
+// The steep slopes: a checkbox under the mode's own, and a key while they are on.
+let steep = initial.steep === '1';
+const steepBox = $('layer-steep');
+$('steep-key').replaceChildren(...STEEP.classes.map(({ from, colour }, i) => {
+  const to = STEEP.classes[i + 1]?.from;
+  return h('li', { title: to ? `${from} to ${to} degrees` : `Steeper than ${from} degrees` },
+    h('span', { class: 'swatch', style: `background: ${colour}` }), to ? `${from}°` : `${from}°+`);
+}));
+steepBox.checked = steep;
+steepBox.addEventListener('change', () => {
+  steep = steepBox.checked;
+  saidSteep();
+  if (shapes) map.setLayoutProperty('steep', 'visibility', steep ? 'visible' : 'none');
+});
+saidSteep();
+function saidSteep() {
+  $('steep-key').hidden = !steep;
+  keep('steep', steep ? '1' : null, { everyMode: true });
+}
 
 /** The choice, in the buttons and in the address. */
 function said() {
@@ -121,7 +150,33 @@ export function addBases({ winter = false } = {}) {
                                  bounds: COVERED, attribution: '© swisstopo' });
     map.addLayer({ id: layerOf(id), type: 'raster', source: layerOf(id), layout: { visibility: 'none' } }, under);
   }
+  map.addSource('steep', { type: 'raster', tiles: [tiles(STEEP.picture, 'png')], tileSize: 256, maxzoom: STEEP.maxzoom,
+                           bounds: COVERED, attribution: '© swisstopo' });
+  map.addLayer({ id: 'steep', type: 'raster', source: 'steep', layout: { visibility: steep ? 'visible' : 'none' },
+                 paint: { 'raster-opacity': STEEP.opacity } }, under);
   level();
   map.on('pitch', level);
   show();
+}
+
+// For keeping an area (keep.js): what each picture is called there, the finest level of
+// its tiles that is kept, and what a tile weighs in kilobytes (measured, December 2026).
+// At level 15 the national map is its 1:25,000 sheet, a hiker's map, and a photo shows
+// every house; finer levels are four times the tiles each. The steep slopes come from a
+// grid of 10 m, which level 14 shows in full.
+const KEPT = {
+  satellite: { words: 'the aerial photos', sharp: 15, kb: 25 },
+  topo: { words: 'the national map at 1:25,000', sharp: 15, kb: 30 },
+  steep: { words: 'the slopes steeper than 30°', sharp: 14, kb: 6 },
+};
+
+/**
+ * The pictures that are on now, the chosen basemap's first: [{ source, tiles, within, words, sharp, kb }].
+ * `source`: its source on the map; `tiles`: the addresses of a tile, as the map asks for
+ * it; `within`: the box there are tiles for. None before addBases() has run.
+ */
+export function pictures() {
+  if (!shapes) return [];
+  const of = (id, source) => ({ source, tiles: [...map.getSource(source).tiles], within: COVERED, ...KEPT[id] });
+  return [...(BASES[current].picture ? [of(current, layerOf(current))] : []), ...(steep ? [of('steep', 'steep')] : [])];
 }

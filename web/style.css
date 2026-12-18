@@ -152,6 +152,14 @@ summary { cursor: pointer; }
 #stops li { transition: transform .12s; }
 #stops li.moving { position: relative; z-index: 1; transition: none; background: var(--surface-1); box-shadow: 0 2px 8px rgb(0 0 0 / .2); }
 #stops li.moving .grip { cursor: grabbing; }
+/* Getting to a trip and back by public transport: the stop at each end, the timetable between them, the next connections back. */
+.transit dl { margin-bottom: 4px; }
+.transit dd b { font-weight: 600; }
+.transit dd > a { display: block; }
+.transit .next { margin-top: 4px; }
+.transit .next ol { list-style: none; margin: 0; padding: 0; }
+.transit .next li { padding: 1px 0; }
+.transit small { color: var(--text-secondary); font-size: 12px; }
 #add-stop, #from-here { width: 100%; margin-top: 4px; }
 #from-here { padding: 5px 8px; background: var(--surface-1); }
 .end { display: flex; gap: 8px; align-items: center; text-align: left; white-space: normal; padding: 5px 8px; background: var(--surface-1); }
@@ -162,6 +170,21 @@ summary { cursor: pointer; }
 .badge { display: grid; place-items: center; min-width: 18px; min-height: 0; height: 18px; padding: 0 4px; border: 1.5px solid #ffffff; border-radius: 9px; background: var(--accent); color: #ffffff; font-size: 11px; font-weight: 700; line-height: 1; box-shadow: 0 1px 3px rgb(0 0 0 / .4); }
 .badge:hover, .badge[aria-current=true] { background: var(--text-primary); }
 #route-result { font-size: 13px; margin-top: 10px; }
+/* Trips kept on this device (core/saved.js): under the plan, each with what it is and a cross to forget it. */
+#saved { margin-top: 12px; font-size: 13px; }
+#saved summary { cursor: pointer; color: var(--text-secondary); }
+#saved ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 6px; }
+#saved li { display: grid; grid-template-columns: 1fr auto; column-gap: 8px; align-items: center; }
+#saved li[aria-current] a { font-weight: 600; }
+#saved li small { grid-column: 1; color: var(--text-secondary); }
+#saved li button { grid-column: 2; grid-row: 1 / span 2; border: 0; background: none; padding: 0 6px; font-size: 16px; line-height: 1; color: var(--text-secondary); }
+#saved li button:hover { color: var(--text-primary); }
+/* Round trips: how long one may be beside the button that finds them, and those found to leaf through. */
+.pair { display: flex; gap: 6px; }
+.pair select { flex: 1; width: auto; min-width: 0; }
+.pager { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 13px; }
+.pager span { flex: 1; text-align: center; }
+.pager button:disabled { opacity: .4; cursor: default; }
 #route-actions, .actions { display: flex; gap: 8px; margin-top: 12px; }
 /* A route's card: where it runs, and which way it is shown. */
 .lead { margin: 0 0 8px; font-size: 13px; }
@@ -188,6 +211,25 @@ h2 small { font-weight: 400; font-size: 12px; color: var(--text-secondary); }
 #layers-toggle { border: 0; background: none; padding: 6px 12px; font-weight: 500; }
 #layers-list { padding: 0 12px 8px; }
 #base { margin: 2px 0 8px; min-width: 190px; }
+#steep-key { display: flex; gap: 10px; margin: 0; padding: 0 12px 8px; white-space: nowrap; }
+#steep-key .swatch { margin-right: 3px; }
+/* An area kept for use without a connection (js/core/keep.js): the button under the layers, what it says, and the areas kept. */
+/* With them the list behind "Layers" can be taller than a small map: it scrolls inside its card then. */
+#layers { display: flex; flex-direction: column; align-items: flex-start; max-height: calc(100% - 20px); }
+#layers-list { align-self: stretch; min-height: 0; overflow-y: auto; }
+#keep { max-width: 214px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--hairline); }
+#keep-area, #keep-stop { width: 100%; }
+#keep .note { margin: 0 0 6px; }
+#keep-area + .note { margin-top: 6px; }
+#keep progress { display: block; width: 100%; height: 6px; margin-bottom: 6px; accent-color: var(--accent); }
+#keep .choice { display: flex; gap: 6px; }
+#keep .choice button { flex: 1; }
+#kept-areas { list-style: none; margin: 8px 0 0; padding: 0; font-size: 12px; }
+#kept-areas li { display: flex; align-items: center; gap: 6px; }
+#kept-areas span { color: var(--text-secondary); white-space: nowrap; }
+#kept-areas .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; border: 0; background: none; padding: 2px 0; text-align: left; text-decoration: underline; }
+#kept-areas .drop { border: 0; background: none; padding: 0 6px; font-size: 16px; line-height: 1; color: var(--text-secondary); }
+#kept-areas .drop:hover { color: var(--text-primary); }
 #danger-key { bottom: 10px; width: 250px; padding: 8px 12px 10px; }
 
 #console { border-top: 1px solid var(--hairline); background: var(--surface-1); min-width: 0; }

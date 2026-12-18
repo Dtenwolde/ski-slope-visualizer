@@ -7,7 +7,8 @@
 //
 //   trail_cell   the cells, each with the box its ways lie in
 //   trail_link   every edge of the country without its line: the junctions it joins, its
-//                number of pieces, its cell. What a way across the country is found over.
+//                number of pieces, its cell, its category. What a way across the country
+//                is found over.
 //   trail        the edges of the cells read so far, as `edge` is: line, surface, the
 //                routes on it; and their category, their heights, where their pieces meet
 //   trail_piece  those edges in pieces, as `piece` is, without a line of their own
@@ -38,7 +39,7 @@ const listed = later('the regions', async () => {
 
 /** Every edge of the country without its line: what a way is found over. */
 const links = later('the whole network', async () => {
-  await read('links', (from) => `CREATE OR REPLACE TABLE trail_link AS SELECT id, a, b, parts::INTEGER AS parts, cell::INTEGER AS cell FROM ${from}`);
+  await read('links', (from) => `CREATE OR REPLACE TABLE trail_link AS SELECT id, a, b, parts::INTEGER AS parts, cell::INTEGER AS cell, category FROM ${from}`);
 });
 
 /** Starts reading the list of cells, while the engine starts. How each of the network's files came is added to `list` (core/files.js). */
@@ -92,6 +93,18 @@ export async function ensureEdges(ids) {
   if (!ids.length) return [];
   const rows = await sql(`SELECT DISTINCT cell FROM trail_link WHERE id IN (${ids.map(Number).join()})`);
   return ensureCells(rows.map((row) => row.cell));
+}
+/**
+ * Has the browser keep the files of the cells that a box touches (core/files.js), and the
+ * whole country's edges with them, without reading the cells into the tables: for an area
+ * that is kept for use without a connection (core/keep.js), where the trails are then
+ * shown and a way is found over them. A cell that has been read is kept already. Rejects
+ * if one of the files cannot be had.
+ */
+export async function keepCells(box) {
+  await listed.start();
+  const unread = cellsOf(box).filter((cell) => !read_.has(cell) && !reading.has(cell));
+  await Promise.all(['links', ...unread.map((cell) => `cell-${cell}`)].map((name) => open().file(name)));
 }
 /** How many cells have been read, of how many. */
 export const cellsRead = () => ({ read: read_.size, of: cells.length });

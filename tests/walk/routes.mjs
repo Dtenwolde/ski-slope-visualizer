@@ -3,15 +3,18 @@
 // card with its stages, its heights and its GPX file, the way back, the colourings of the
 // network, what the pointer finds on the map, the search, a ride or hike planned from A to B, the
 // SQL console's examples, addresses that bring a card or a ride back, the forecast for a
-// route, the switch between modes, a second visit, and a phone. In the hiking mode also
+// route, getting there and back by public transport, the switch between modes, a second
+// visit, and a phone. In the hiking mode also
 // the wider network of every trail: read by region as the map comes close, and hiked over.
 // Prints what it saw, with how long the graph queries took, and saves screenshots.
 //   node tests/walk/routes.mjs [screenshot folder] [mode ...]     all three modes, unless some are named
-// The forecast is asked for once per mode; every other page is kept from Open-Meteo.
+// The forecast is asked for once per mode; every other page is kept from Open-Meteo. The
+// timetable service is never asked: the pages that show connections are answered here.
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, devices } from 'playwright-core';
 import { serve } from '../../scripts/serve.mjs';
+import { standIn } from './forecast.mjs';
 
 const shots = process.argv[2] ?? 'out';
 const only = process.argv.slice(3);
@@ -22,17 +25,21 @@ await mkdir(shots, { recursive: true });
 // `colouring`: how the network is coloured to begin with; `examples`: how many the SQL console offers;
 // `wider`: trips are planned over a wider network than the routes' own, read by region, of
 // which `wider.one` is one way, `wider.over` what the plan says it runs over, `wider.at` a
-// place with trails that no numbered route runs over.
+// place with trails that no numbered route runs over; `tiers`: what a visitor may accept
+// on a trip, from least to most, and `usual` the one a trip begins with; `loops`: round
+// trips are found from a start, of the lengths `hours`, `usual` to begin with.
 const MODES = {
   cycling: { title: 'Swiss cycling routes', label: 'Cycling', other: 'Mountain bike', otherId: 'mtb', route: 1, technique: false,
-    chips: 'All,National,Regional,Local', trip: 'ride', moving: 'riding', timed: false, colouring: 'class', examples: 7, wider: null,
+    chips: 'All,National,Regional,Local', trip: 'ride', moving: 'riding', timed: false, colouring: 'class', examples: 7, wider: null, tiers: null, loops: null,
     ride: { from: 'Andermatt', to: 'Brig', via: 'Sierre', km: [80, 95] } },
   mtb: { title: 'Swiss mountain bike routes', label: 'Mountain bike', other: 'Cycling', otherId: 'cycling', route: 1, technique: true,
-    chips: 'All,National,Regional,Local', trip: 'ride', moving: 'riding', timed: false, colouring: 'class', examples: 7, wider: null,
+    chips: 'All,National,Regional,Local', trip: 'ride', moving: 'riding', timed: false, colouring: 'class', examples: 7, wider: null, tiers: null, loops: null,
     ride: { from: 'Davos', to: 'Arosa', via: 'Lenzerheide', km: [15, 40] } },
   hiking: { title: 'Swiss hiking routes', label: 'Hiking', other: 'Cycling', otherId: 'cycling', route: 1, technique: true,
     chips: 'All,National,Regional,Local,Barrier-free', trip: 'hike', moving: 'walking', timed: true, colouring: 'trail', examples: 8,
     wider: { one: 'signposted trail', over: /over every signposted hiking trail/, at: [8.04, 46.62] },
+    tiers: { choices: ['hiking trails only', 'hiking and mountain trails', 'alpine trails too'], usual: 'hiking and mountain trails' },
+    loops: { hours: [1, 2, 3, 4, 5, 6, 8], usual: 3 },
     ride: { from: 'Grindelwald', to: 'Lauterbrunnen', via: 'Griesalp', km: [15, 20] } },
 };
 /** Hours as the page spells them: "4 h 15". */
@@ -60,10 +67,15 @@ const started = async (page) => {
   if (!state.ready) throw new Error(`${mode}: the page did not start: ${state.error}`);
   await page.waitForFunction(() => skiApp.settled, null, { timeout: 180_000 });
 };
-/** A page of its own, kept from Open-Meteo unless `forecast` is set; with `context`, one that shares that context's storage. */
+/**
+ * A page of its own, kept from Open-Meteo unless `forecast` is set, and from the timetable service, which is
+ * answered for where it is checked; with `context`, one that shares that context's storage.
+ */
 async function open(address, { context = null, forecast = false } = {}) {
   const page = context ? await context.newPage() : await browser.newPage({ viewport: VIEWPORT, serviceWorkers: 'block' });
+  if (!context) await standIn(page.context());
   if (!forecast) await page.route(/api\.open-meteo\.com/, (route) => route.abort('aborted'));
+  await page.route(/transport\.opendata\.ch/, (route) => route.abort('aborted'));
   watch(page);
   await page.goto(address);
   await started(page);
@@ -512,7 +524,7 @@ try {
     three.gpx = gpxOf(three.gpx);
     print('A ride from A to B', { picking, ride, three });
     expect(picking.on && /the map to set the start$/.test(picking.button), 'on the plan tab the next click on the map sets the start');
-    expect(ride.clear === `Clear the ${about.trip}` && (about.wider ? about.wider.over.test(picking.intro) && about.wider.over.test(ride.note) : /along the routes as they are signposted/.test(picking.intro)),
+    expect(ride.clear === `Clear the ${about.trip}` && (about.wider ? about.wider.over.test(picking.intro) && (about.tiers ? /over the trails you accept/ : about.wider.over).test(ride.note) : /along the routes as they are signposted/.test(picking.intro)),
       `the plan speaks of a ${about.trip}, and says what it runs over`);
     if (about.wider) {
       expect(ride.graph && ride.steps.some((step) => /^(Hiking|Mountain|Alpine) trail /.test(step)) && ride.steps.some((step) => /^\d+ /.test(step)),
@@ -535,31 +547,178 @@ try {
       'the third stop can be put between the two others, and the ride is found again through it');
     expect(three.afterwards.stops === 2 && three.afterwards.result === ride.result, 'and taking it out brings the first ride back');
 
-    // ---- a hike over an alpine trail says what such a trail asks of whoever goes there
-    if (about.wider) {
+    // ---- the ride kept on this device: listed in another mode too, and brought back from there
+    const keeping = (where) => where.evaluate(() => {
+      const button = document.getElementById('route-save'), box = document.getElementById('saved');
+      return { button: button.hidden ? null : `${button.textContent}${button.disabled ? ', done' : ''}`, list: box.hidden ? null : box.querySelector('summary').textContent,
+        rows: [...box.querySelectorAll('li')].map((li) => li.textContent.replace(/\s+/g, ' ').trim()), current: box.querySelectorAll('li[aria-current]').length };
+    });
+    // in a browser of its own, so that what it keeps is seen by a second page of it, in another mode
+    const browserOfItsOwn = await browser.newContext({ viewport: VIEWPORT, serviceWorkers: 'block' });
+    const keeper = await open(`${url}#${ride.address}`, { context: browserOfItsOwn });
+    await keeper.waitForFunction(() => !document.getElementById('route-gpx').hidden, null, { timeout: 60_000 });
+    const unkept = await keeping(keeper);
+    await keeper.locator('#route-save').click();
+    const kept = await keeping(keeper);
+    const elsewhere = await open(`${url}#mode=${about.otherId}&tab=plan`, { context: browserOfItsOwn });
+    const listed = await keeping(elsewhere);
+    await Promise.all([elsewhere.waitForEvent('load'), elsewhere.locator('#saved li a').first().click()]);
+    await started(elsewhere);
+    await elsewhere.waitForFunction(() => !document.getElementById('route-gpx').hidden, null, { timeout: 60_000 });
+    const broughtBack = { ...(await keeping(elsewhere)), stops: await elsewhere.evaluate(() => skiApp.state.stops.map((stop) => stop.label)),
+      result: await content(elsewhere, '#route-result'), address: await address(elsewhere) };
+    await elsewhere.locator('#saved li .out').first().click();
+    const forgotten = await keeping(elsewhere);
+    await browserOfItsOwn.close();
+    print('The ride kept on this device', { unkept, kept, listed, broughtBack, forgotten });
+    expect(unkept.button === 'Save' && unkept.list === null, `a ${about.trip} that is found can be saved`);
+    expect(kept.button === 'Saved, done' && kept.list === 'Saved on this device (1)' && kept.current === 1
+      && kept.rows.join() === `${about.ride.from} to ${about.ride.to}${about.label.toLowerCase()} · ${/^([\d,.]+ k?m)/.exec(ride.result)[1]}, about ${/about ([^:]+):/.exec(ride.result)[1]} · ${
+        new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' }).format(new Date())}×`,
+      `saved, it is listed under the plan with what it is (${kept.rows[0]})`);
+    expect(listed.button === null && listed.rows.join() === kept.rows.join() && listed.current === 0, 'another mode lists it too');
+    expect(broughtBack.stops.join() === ride.stops.join() && broughtBack.result === ride.result && broughtBack.address === ride.address && broughtBack.button === 'Saved, done' && broughtBack.current === 1,
+      'and opens it: the mode it was made in, with its stops');
+    expect(forgotten.button === 'Save' && forgotten.list === null, 'and it can be forgotten again');
+
+    // ---- what a hiker accepts: a hike keeps to it where there is a way, and says so where it takes more
+    if (about.tiers) {
+      const look = () => page.evaluate(() => ({
+        result: document.getElementById('route-result').textContent,
+        km: Number(/([\d,.]+) km/.exec(document.getElementById('route-result').textContent)?.[1].replace(/,/g, '')),
+        caution: document.getElementById('route-caution').hidden ? null : document.getElementById('route-caution').textContent,
+        categories: [...document.querySelectorAll('#route-cat-keys > span')].map((key) => key.textContent),
+        parts: [...document.querySelectorAll('#route-steps .part > summary small')].map((small) => small.textContent),
+        chosen: document.getElementById('tier').selectedOptions[0].textContent,
+        address: location.hash.slice(1).replace(/map=[^&]*&?/, ''),
+        facts: document.getElementById('engine').textContent.split(' · ').filter((f) => /as a graph of their own/.test(f)).length,
+      }));
+      const accepted = { choices: await page.evaluate(() => [...document.querySelectorAll('#tier option')].map((option) => option.textContent)), first: await look() };
+      // through a place beyond a pass: over mountain trails, or a long way round on hiking trails alone
+      await page.evaluate(([lon, lat]) => skiApp.addStop(lon, lat), viaAt);
+      accepted.overThePass = await look();
+      await page.evaluate(() => skiApp.setTier('hiking'));
+      accepted.roundIt = await look();
+      // to a stop in the middle of an alpine trail there is no way without one
       const alpine = await page.evaluate(async () => {
-        // one that runs nearly straight, so that no other way between its ends is shorter
         const [t] = await skiApp.sql(`
-          SELECT ST_X(ST_StartPoint(geometry)) AS x0, ST_Y(ST_StartPoint(geometry)) AS y0, ST_X(ST_EndPoint(geometry)) AS x1, ST_Y(ST_EndPoint(geometry)) AS y1, round(length_m) AS length_m
-          FROM trail WHERE category = 3 AND length_m > 500
-          ORDER BY length_m / ST_Distance_Spheroid(ST_StartPoint(geometry), ST_EndPoint(geometry)) LIMIT 1`);
-        const caution = () => document.getElementById('route-caution').hidden ? null : document.getElementById('route-caution').textContent;
-        const seen = { length_m: t.length_m, onTheFirstHike: caution() };
+          SELECT s.lon, s.lat, a.lon AS lon0, a.lat AS lat0
+          FROM trail t JOIN stop s ON s.id = 1000000 + t.id * 1000 + t.parts // 2 JOIN stop a ON a.id = t.a
+          WHERE t.category = 3 AND t.parts >= 6 ORDER BY t.length_m DESC, t.id LIMIT 1`);
         await skiApp.clearPlan();
-        await skiApp.addStop(t.x0, t.y0);
-        await skiApp.addStop(t.x1, t.y1);
-        return { ...seen, result: document.getElementById('route-result').textContent, caution: caution(),
-          categories: [...document.querySelectorAll('#route-cat-keys > span')].map((key) => key.textContent) };
+        await skiApp.setTier('mountain');
+        await skiApp.addStop(t.lon0, t.lat0);
+        await skiApp.addStop(t.lon, t.lat);
+        return t;
       });
-      print('A hike over an alpine trail', alpine);
-      expect(alpine.onTheFirstHike === null && /^[\d.,]+ km of alpine trail\. .*experienced/.test(alpine.caution ?? '') && alpine.categories.some((key) => /^Alpine trail /.test(key)),
-        'a hike over an alpine trail says what such a trail asks for; one over none says nothing');
+      accepted.forced = await look();
+      // the choice by hand, as a visitor makes it
+      await page.locator('#tab-plan').click();
+      await page.selectOption('#tier', { label: about.tiers.choices.at(-1) });
+      await page.waitForFunction((before) => document.getElementById('route-result').textContent !== before && !document.getElementById('route-gpx').hidden, accepted.forced.result);
+      accepted.alpine = await look();
+      await shot(page, '5-accepted');
+      await page.evaluate(async () => { await skiApp.clearPlan(); await skiApp.setTier('mountain'); });
+      accepted.afterwards = await look();
+      print('What a hiker accepts', { alpine, accepted });
+      expect(accepted.choices.join('|') === about.tiers.choices.join('|') && accepted.first.chosen === about.tiers.usual && !/tier=/.test(accepted.first.address),
+        'the plan asks what the hiker accepts, and begins with the usual, which the address need not say');
+      expect(accepted.first.caution === null && !/No way|no way/.test(accepted.overThePass.result) && accepted.overThePass.categories.some((key) => /^Mountain trail /.test(key))
+        && !accepted.overThePass.categories.some((key) => /^Alpine trail /.test(key)), 'a hike over a pass takes mountain trails, and no alpine trail where there is a way without');
+      expect(accepted.roundIt.chosen === about.tiers.choices[0] && /&tier=hiking$/.test(accepted.roundIt.address) && accepted.roundIt.km > accepted.overThePass.km * 1.2
+        && accepted.roundIt.categories.join() === accepted.roundIt.categories.filter((key) => /^Hiking trail /.test(key)).join() && !/no way/i.test(accepted.roundIt.result),
+        `on hiking trails only it goes round the mountain, and the address says the choice (${accepted.overThePass.km} km over, ${accepted.roundIt.km} km round)`);
+      expect(/^No way on hiking and mountain trails\. The easiest way takes alpine trails\. [\d,.]+ km, about /.test(accepted.forced.result)
+        && /^[\d.,]+ km of alpine trail\. .*experienced/.test(accepted.forced.caution ?? '') && accepted.forced.categories.some((key) => /^Alpine trail /.test(key)),
+        'where there is no way within the choice the hike takes the easiest there is, says so, and says what an alpine trail asks for');
+      expect(accepted.alpine.chosen === about.tiers.choices.at(-1) && /&tier=alpine$/.test(accepted.alpine.address) && !/no way/i.test(accepted.alpine.result)
+        && accepted.alpine.km === accepted.forced.km && accepted.alpine.caution === accepted.forced.caution,
+        'with alpine trails accepted it is the same hike without the remark, and the caution stays');
+      expect(accepted.alpine.facts === 2 && accepted.afterwards.chosen === about.tiers.usual && !/tier=/.test(accepted.afterwards.address),
+        'the console says of each narrower choice that it is a graph of its own');
+    }
+
+    // ---- round trips from a start: found, leafed through, and each a trip like any other
+    let round = null;
+    if (about.loops) {
+      await page.evaluate(async ([lon, lat]) => { await skiApp.clearPlan(); await skiApp.addStop(lon, lat); }, towns[about.ride.from]);
+      const offered = await page.evaluate(() => ({ shown: !document.getElementById('loop').hidden, label: document.getElementById('loop-label').textContent,
+        hours: [...document.querySelectorAll('#loop-hours option')].map((option) => option.textContent), chosen: document.getElementById('loop-hours').selectedOptions[0].textContent,
+        leafing: !document.getElementById('loop-nav').hidden, result: document.getElementById('route-result').textContent }));
+      const look = () => page.evaluate(() => {
+        const result = document.getElementById('route-result').textContent;
+        const [, h, min] = /about (?:(\d+) h )?(\d+)/.exec(result) ?? [];
+        return { which: document.getElementById('loop-which').textContent, result, hours: Number(h ?? 0) + Number(min ?? 0) / 60,
+          stops: skiApp.state.stops.map((stop) => stop.id), labels: skiApp.state.stops.map((stop) => stop.label), pins: document.querySelectorAll('.pin').length,
+          spans: [...document.querySelectorAll('#route-chart .spans text')].map((text) => text.textContent).join(' '),
+          address: decodeURIComponent(location.hash.slice(1).replace(/map=[^&]*&?/, '')), leafing: !document.getElementById('loop-nav').hidden,
+          offered: !document.getElementById('loop').hidden, label: document.getElementById('loop-label').textContent };
+      });
+      const turned = (before) => page.waitForFunction((was) => document.getElementById('loop-which').textContent.slice(0, 16) !== was.slice(0, 16)
+        && !document.getElementById('route-gpx').hidden, before);
+      await page.locator('#loop-find').click();
+      await page.waitForFunction(() => !document.getElementById('loop-nav').hidden && !document.getElementById('route-gpx').hidden, null, { timeout: 60_000 });
+      await settle(page);
+      const first = await look();
+      first.gpx = gpxOf(await page.evaluate(() => skiApp.gpx()));
+      first.fact = await page.evaluate(() => document.getElementById('engine').textContent.split(' · ').find((f) => f.includes('last round trips')));
+      // how much of its line the map shows
+      first.inView = await page.evaluate(async () => {
+        const corners = (await skiApp.map.getSource('way').getData()).features.flatMap((f) => f.geometry.type === 'MultiLineString' ? f.geometry.coordinates.flat() : f.geometry.coordinates);
+        const box = document.getElementById('map').getBoundingClientRect();
+        const onScreen = corners.filter(([lon, lat]) => { const at = skiApp.map.project([lon, lat]); return at.x >= 0 && at.y >= 0 && at.x <= box.width && at.y <= box.height; }).length;
+        // the middle of the map is held to the ground (core/map.js): the picture is then as large as the zoom says
+        return { zoom: Number(skiApp.map.getZoom().toFixed(2)), share: onScreen / corners.length,
+          aboveGround: Math.round(skiApp.map.getCenterElevation() - skiApp.map.queryTerrainElevation(skiApp.map.getCenter())) };
+      });
+      await shot(page, '5-round-trip');
+      await page.locator('#loop-next').click();
+      await turned(first.which);
+      const second = await look();
+      await page.locator('#loop-before').click();
+      await turned(second.which);
+      const back = await look();
+      // a corner taken out by hand: still a round trip, and no longer one of those found
+      await page.evaluate(() => skiApp.removeStop(1));
+      const byHand = await look();
+      // a length that nothing near comes to
+      const none = await page.evaluate(async () => {
+        await skiApp.clearPlan();
+        // the end of a trail that leads nowhere else: the stop furthest along the longest dead end read so far
+        const [t] = await skiApp.sql(`
+          SELECT s.lon, s.lat FROM trail t JOIN stop s ON s.id = t.b
+          WHERE (SELECT count(*) FROM trail_link l WHERE l.a = t.b OR l.b = t.b) = 1 ORDER BY t.length_m DESC, t.id LIMIT 1`);
+        await skiApp.addStop(t.lon, t.lat);
+        await skiApp.findRounds(1);
+        return { result: document.getElementById('route-result').textContent, stops: skiApp.state.stops.length, leafing: !document.getElementById('loop-nav').hidden };
+      });
+      await page.evaluate(() => skiApp.clearPlan());
+      round = first;
+      print('Round trips', { offered, first, second, back, byHand, none });
+      expect(offered.shown && /round trip from here/.test(offered.label) && offered.hours.join() === about.loops.hours.map((n) => `${n} ${n === 1 ? 'hour' : 'hours'}`).join()
+        && offered.chosen === `${about.loops.usual} hours` && !offered.leafing && /or ask for a round trip/.test(offered.result), 'with a start set the plan offers a round trip from it, of a length to choose');
+      expect(first.stops.length === 4 && first.stops[0] === first.stops[3] && new Set(first.stops).size === 3 && /^Round trip 1 of [2-5]/.test(first.which)
+        && first.hours >= 0.6 * about.loops.usual && first.hours <= 1.5 * about.loops.usual && /in all, about /.test(first.result),
+        `a round trip is found: out to two corners and back to the start, in about the time asked for (${first.result})`);
+      expect(first.pins === 3 && first.spans === 'A–B B–C C–D' && first.gpx.tracks === 3 && first.gpx.waypoints === 4 && first.address.split('stops=')[1]?.split(';').length === 4
+        && first.labels[0] === about.ride.from && first.labels[3] === about.ride.from && first.offered && /^A round trip from A/.test(first.label),
+        'it is a trip through four stops like any other, in the address and as GPX; the stop back at the start has no pin of its own');
+      expect(first.inView.share === 1 && Math.abs(first.inView.aboveGround) <= 5,
+        `the map moves to show the whole of it (${Math.round(first.inView.share * 100)} % at zoom ${first.inView.zoom}, its middle ${first.inView.aboveGround} m off the ground)`);
+      expect(/^Round trip 2 of/.test(second.which) && second.stops[0] === first.stops[0] && second.stops.join() !== first.stops.join() && second.result !== first.result
+        && back.which === first.which && back.result === first.result, 'the round trips found are leafed through, forwards and back');
+      expect(byHand.stops.length === 3 && !byHand.leafing && byHand.offered, 'changed by hand it is no longer one of those found, and another can be asked for');
+      expect(/DuckPGQ ANY SHORTEST, four searches/.test(first.fact ?? ''), 'the console says how the round trips were found');
+      expect(/^No round trip of about 1 hour from here on hiking and mountain trails\. Try another length, or accept more\.$/.test(none.result) && none.stops === 1 && !none.leafing,
+        'where there is none of that length the plan says so, and what to try');
     }
 
     // ---- the same ride from its address; a card from its address
-    const again = await open(`${url}#${ride.address}`);
+    // with what the hiker accepts in it too, where there is such a choice: this hike is the same at every tier
+    const again = await open(`${url}#${ride.address}${about.tiers ? '&tier=hiking' : ''}`);
     await again.waitForFunction(() => !document.getElementById('route-gpx').hidden, null, { timeout: 30_000 });
-    const restored = { stops: await again.evaluate(() => skiApp.state.stops.map((stop) => stop.label)), result: await content(again, '#route-result'), tab: await again.evaluate(() => skiApp.state.view) };
+    const restored = { stops: await again.evaluate(() => skiApp.state.stops.map((stop) => stop.label)), result: await content(again, '#route-result'), tab: await again.evaluate(() => skiApp.state.view),
+      chosen: await again.evaluate(() => document.getElementById('tier')?.selectedOptions[0].textContent ?? null), address: await address(again) };
     await again.close();
     const linked = await open(`${url}#mode=${id}&route=${about.route}&stage=2&way=back&colour=surface`);
     await linked.waitForFunction(() => !document.getElementById('card-shown').hidden, null, { timeout: 30_000 });
@@ -567,8 +726,19 @@ try {
       colouring: await linked.evaluate(() => skiApp.state.colouring), address: await address(linked) };
     await shot(linked, '6-from-address');
     await linked.close();
+    if (round) {
+      const looped = await open(`${url}#${encodeURI(round.address)}`);
+      await looped.waitForFunction(() => !document.getElementById('route-gpx').hidden, null, { timeout: 30_000 });
+      restored.round = { stops: await looped.evaluate(() => skiApp.state.stops.map((stop) => stop.id)), result: await content(looped, '#route-result'),
+        pins: await looped.evaluate(() => document.querySelectorAll('.pin').length), offered: !(await hidden(looped, 'loop')), leafing: !(await hidden(looped, 'loop-nav')) };
+      await looped.close();
+      expect(restored.round.stops.join() === round.stops.join() && restored.round.result === round.result && restored.round.pins === 3 && restored.round.offered && !restored.round.leafing,
+        'an address with a round trip brings it back, with the offer of another');
+    }
     print('Opened from addresses', { restored, fromLink });
     expect(restored.stops.join() === ride.stops.join() && restored.result === ride.result && restored.tab === 'plan', 'an address with stops brings the ride back');
+    if (about.tiers) expect(restored.chosen === about.tiers.choices[0] && restored.address === `${ride.address}&tier=hiking`, 'and what the hiker accepts with it');
+    else expect(restored.chosen === null, 'a mode without a choice of what to accept shows none');
     expect(fromLink.route === about.route && fromLink.way === back.way && fromLink.shown === back.shown && fromLink.colouring === 'surface'
       && fromLink.address === `mode=${id}&route=${about.route}&stage=2&way=back&colour=surface`, 'an address with a route, a stage and a direction brings the card back');
 
@@ -608,6 +778,207 @@ try {
     expect(outlook.shown && outlook.days.length === 5 && /^The next five days at the start in .+ \([\d,]+ m\) and at the highest point\.$/.test(outlook.note),
       'the next five days where the route starts and at its highest point');
     expect(outlook.heads[3] === 'Start' && /^At [\d,]+ m$/.test(outlook.heads[4]) && outlook.days.every((day) => /°C/.test(day)), 'with the temperatures of both places');
+
+    // ---- by public transport: the stop at each end of a route, of a stage and of a planned trip, SBB's timetable
+    // between them, and the next connections back. The timetable service is not asked: these pages get their
+    // answers here, which also counts the questions. Every other page is kept from it (open).
+    {
+      const asked = [];                     // [from, to, limit] of each question: the numbers of the two stops
+      let answering = true, answered = null;
+      /** A time as the timetable service writes it: Swiss time and how far that is from Greenwich, "2026-07-04T16:47:00+0200". */
+      const swissStamp = (instant) => {
+        const part = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Zurich', year: 'numeric', month: '2-digit', day: '2-digit',
+          hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23', timeZoneName: 'longOffset' }).formatToParts(instant).map((p) => [p.type, p.value]));
+        return `${part.year}-${part.month}-${part.day}T${part.hour}:${part.minute}:${part.second}${part.timeZoneName.replace('GMT', '').replace(':', '') || '+0000'}`;
+      };
+      /** A context whose pages are answered in the timetable service's place: one connection that has left, as an answer that was kept may hold, and four to come. */
+      const travelling = async (options) => {
+        const context = await browser.newContext({ ...options, serviceWorkers: 'block' });
+        await context.route(/api\.open-meteo\.com/, (route) => route.abort('aborted'));
+        await context.route(/transport\.opendata\.ch/, (route) => {
+          const asks = new URL(route.request().url()).searchParams;
+          asked.push([Number(asks.get('from')), Number(asks.get('to')), Number(asks.get('limit'))]);
+          if (!answering) return route.abort('aborted');
+          answered = { connections: [-5, 12, 42, 72, 102].map((minutes, n) => ({
+            from: { departure: swissStamp(Date.now() + minutes * 60_000) }, to: { arrival: swissStamp(Date.now() + (minutes + 39) * 60_000) },
+            duration: '00d00:39:00', transfers: n % 2 })) };
+          return route.fulfill({ json: answered, headers: { 'access-control-allow-origin': '*' } });
+        });
+        return context;
+      };
+      /** What the block says: its rows by their heads, the stop each one names if it names one, its links to SBB, the connections under them. */
+      const transit = (p, box) => p.evaluate((name) => {
+        const el = document.getElementById(name), text = (node) => node.textContent.replace(/\s+/g, ' ').trim();
+        return { hidden: el.hidden, title: el.querySelector('h3')?.textContent ?? null, heads: [...el.querySelectorAll('dt')].map(text), rows: [...el.querySelectorAll('dd')].map(text),
+          stops: [...el.querySelectorAll('dd')].map((dd) => dd.querySelector(':scope > b')?.textContent ?? null), links: [...el.querySelectorAll('dd > a')].map((a) => decodeURIComponent(a.href)),
+          next: [...el.querySelectorAll('.next:not([hidden]) li')].map(text), credit: el.querySelector('.next:not([hidden]) > small')?.textContent ?? null,
+          note: el.querySelector('.note')?.textContent ?? null,
+          outOfSight: el.hidden || el.getBoundingClientRect().top >= el.closest('.view').getBoundingClientRect().bottom };
+      }, box);
+      /** Waits until the block shows a row under `head`, and something else than `before`. */
+      const transitShown = (p, box, head, before = '') => p.waitForFunction(([name, wanted, old]) => {
+        const el = document.getElementById(name);
+        return !el.hidden && el.textContent !== old && [...el.querySelectorAll('dt')].some((dt) => dt.textContent === wanted);
+      }, [box, head, before], { timeout: 60_000 });
+      const said = (p, box) => p.evaluate((name) => document.getElementById(name).textContent, box);
+      const lookAt = (p, box) => p.locator(`#${box}`).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      const nextShown = (p, box) => p.waitForFunction((name) => document.querySelector(`#${name} .next:not([hidden]) li`), box, { timeout: 15_000 });
+      /** The two ends of what a GPX file holds: its first and its last waypoint, as [lon, lat]. */
+      const endsOfGpx = (text) => { const all = [...text.matchAll(/<wpt lat="([\d.]+)" lon="([\d.]+)"/g)].map((m) => [Number(m[2]), Number(m[1])]); return [all[0], all.at(-1)]; };
+      /**
+       * The stops the block may name for a place, worked out another way than the page does: over a sphere, here. The
+       * nearest, a railway station counting as 150 m nearer than it is; and whatever is within 5 m of being that.
+       */
+      const stopsFor = async (p, [lon, lat]) => {
+        const near = await p.evaluate(([x, y]) => skiApp.sql(`SELECT number, name, means, lon, lat FROM transit_stop
+          WHERE lon BETWEEN ${x - 0.08} AND ${x + 0.08} AND lat BETWEEN ${y - 0.05} AND ${y + 0.05}`), [lon, lat]);
+        const rad = Math.PI / 180;
+        const ranked = near.map((stop) => {
+          const a = Math.sin((stop.lat - lat) * rad / 2) ** 2 + Math.cos(lat * rad) * Math.cos(stop.lat * rad) * Math.sin((stop.lon - lon) * rad / 2) ** 2;
+          const away = 2 * 6371008.8 * Math.asin(Math.sqrt(a));
+          return { number: stop.number, name: stop.name, away, counts: away - (stop.means.includes('B') ? 150 : 0) };
+        }).sort((a, b) => a.counts - b.counts);
+        return ranked.filter((stop) => stop.counts - ranked[0].counts < 5);
+      };
+      const MEANS = /\((bus|train|tram|metro|rack railway|funicular|cable car|chairlift|boat|lift)(, | and |\))/;
+      /** Whether a row of the block names one of `stops`, says what stops there, and how far it is from that end, to the 10 m it is rounded to. */
+      const names = (row, name, stops, end) => {
+        const stop = stops.find((s) => s.name === name);
+        const [, number, unit] = new RegExp(`, ([\\d,.]+) (m|km) from the ${end}\\.`).exec(row) ?? [];
+        return Boolean(stop) && number != null && MEANS.test(row.slice(name.length))
+          && Math.abs(Number(number.replaceAll(',', '')) * (unit === 'km' ? 1000 : 1) - stop.away) <= (unit === 'km' ? 60 : 10) + 0.006 * stop.away;
+      };
+      /** Whether a row is right for an end: it names a stop that may be named there; or, where there is none within 5 km, it says so. */
+      const rowFits = (row, name, stops, end) => stops.length && stops[0].away <= 5000 ? names(row, name, stops, end) : row === `No stop within 5 km of the ${end}.`;
+      const SBB = 'https://www.sbb.ch/en/buying/pages/fahrplan/fahrplan.xhtml';
+
+      const travelContext = await travelling({ viewport: VIEWPORT });
+      const travel = await travelContext.newPage();
+      watch(travel);
+      await travel.goto(`${url}#mode=${id}&route=${about.route}`);
+      await started(travel);
+      // the whole route: from where its first stage begins, back from where its last one ends
+      await transitShown(travel, 'card-transit', 'Back to the start');
+      const whole = await transit(travel, 'card-transit');
+      const wholeEnds = endsOfGpx(await travel.evaluate(() => skiApp.cardGpx()));
+      const [startStops, endStops] = [await stopsFor(travel, wholeEnds[0]), await stopsFor(travel, wholeEnds[1])];
+      const unseen = { outOfSight: whole.outOfSight, asked: asked.length };
+      await lookAt(travel, 'card-transit');
+      await nextShown(travel, 'card-transit');
+      const seen = await transit(travel, 'card-transit');
+      const first = { asked: asked.map((ask) => ask.join(' ')), leaves: answered.connections.slice(1, 4).map((c) => c.from.departure.slice(11, 16)) };
+      await shot(travel, '7b-transit');
+      // the way back: the two stops change places
+      let before = await said(travel, 'card-transit');
+      await travel.evaluate(() => skiApp.setWay(true));
+      await transitShown(travel, 'card-transit', 'Back to the start', before);
+      await lookAt(travel, 'card-transit');
+      await nextShown(travel, 'card-transit');
+      const wayBack = { ...(await transit(travel, 'card-transit')), asked: asked.map((ask) => ask.join(' ')) };
+      // the way out again: its answer was kept
+      before = await said(travel, 'card-transit');
+      await travel.evaluate(() => skiApp.setWay(false));
+      await transitShown(travel, 'card-transit', 'Back to the start', before);
+      await lookAt(travel, 'card-transit');
+      await nextShown(travel, 'card-transit');
+      const again = { next: (await transit(travel, 'card-transit')).next.length, asked: asked.length };
+      // a stage, while the timetable service does not answer: the stops and the links, and no word about it.
+      // (Not every stage has a stop at both ends: the mountain bike route's second ends in Livigno, across the border.)
+      answering = false;
+      before = await said(travel, 'card-transit');
+      await travel.evaluate(() => skiApp.pickStage(2));
+      await transitShown(travel, 'card-transit', 'Back to the start', before);
+      await lookAt(travel, 'card-transit');
+      await travel.waitForTimeout(2500);
+      const stageEnds = endsOfGpx(await travel.evaluate(() => skiApp.cardGpx()));
+      const unanswered = { ...(await transit(travel, 'card-transit')), asked: asked.length,
+        expected: [await stopsFor(travel, stageEnds[0]), await stopsFor(travel, stageEnds[1])], status: await content(travel, '#status') };
+      answering = true;
+      // a round trip ends where it starts: one stop, one link, and nothing to ask
+      const loopId = await travel.evaluate(async () => (await skiApp.sql(`SELECT r.id FROM route r JOIN stage s ON s.route_id = r.id
+        WHERE r.stages = 1 AND s.start IS NULL ORDER BY r.id LIMIT 1`))[0].id);
+      await travel.evaluate((route) => skiApp.showRoute(route), loopId);
+      await transitShown(travel, 'card-transit', 'Getting there and back');
+      await lookAt(travel, 'card-transit');
+      await travel.waitForTimeout(1500);
+      const round = { ...(await transit(travel, 'card-transit')), asked: asked.length,
+        expected: await stopsFor(travel, endsOfGpx(await travel.evaluate(() => skiApp.cardGpx()))[0]) };
+      // what is planned: to its first stop, and back from its last
+      await travel.evaluate(() => skiApp.closeRoute());
+      await travel.locator('#tab-plan').click();
+      await travel.waitForFunction(() => skiApp.state.graph, null, { timeout: 180_000 });
+      const between = await travel.evaluate(async ([from, to]) => {
+        const at = Object.fromEntries((await skiApp.sql(`SELECT name, lon, lat FROM place WHERE name IN ('${from}', '${to}')`)).map((p) => [p.name, [p.lon, p.lat]]));
+        await skiApp.addStop(...at[from]);
+        await skiApp.addStop(...at[to], { fit: true });
+        return skiApp.state.stops.map((stop) => [stop.lon, stop.lat]);
+      }, [about.ride.from, about.ride.to]);
+      await transitShown(travel, 'route-transit', 'Back to the start');
+      await lookAt(travel, 'route-transit');
+      await nextShown(travel, 'route-transit');
+      const planned = { ...(await transit(travel, 'route-transit')), asked: asked.at(-1).join(' '),
+        expected: [await stopsFor(travel, between[0]), await stopsFor(travel, between.at(-1))] };
+      await shot(travel, '7c-transit-plan');
+      await travel.evaluate(() => skiApp.clearPlan());
+      const cleared = await transit(travel, 'route-transit');
+      const stopsRead = await one(travel, 'SELECT count(*) AS stops, count(DISTINCT number) AS numbers FROM transit_stop');
+      await travelContext.close();
+      // on a phone: nothing wider than the screen
+      const pocket = await travelling(devices['iPhone 14']);
+      const handheld = await pocket.newPage();
+      watch(handheld);
+      await handheld.goto(`${url}#mode=${id}&route=${about.route}`);
+      await started(handheld);
+      await transitShown(handheld, 'card-transit', 'Back to the start');
+      await handheld.locator('#card-transit').evaluate((el) => el.scrollIntoView({ block: 'start' }));
+      await nextShown(handheld, 'card-transit');
+      await handheld.locator('#card-transit').evaluate((el) => el.scrollIntoView({ block: 'start' }));
+      const inHand = await handheld.evaluate(() => {
+        const view = document.getElementById('view-routes'), box = document.getElementById('card-transit');
+        return { wider: document.documentElement.scrollWidth > innerWidth || view.scrollWidth > view.clientWidth || box.scrollWidth > box.clientWidth,
+          next: box.querySelectorAll('.next:not([hidden]) li').length };
+      });
+      await handheld.screenshot({ path: join(shots, `${mode}-7d-transit-phone.png`) });
+      await pocket.close();
+
+      print('By public transport', { stopsRead, whole: { heads: whole.heads, rows: whole.rows, links: whole.links, note: whole.note }, unseen, first, next: seen.next, credit: seen.credit,
+        wayBack: { stops: wayBack.stops, asked: wayBack.asked }, again, unanswered: { rows: unanswered.rows, next: unanswered.next, asked: unanswered.asked, status: unanswered.status },
+        round: { heads: round.heads, rows: round.rows, links: round.links, asked: round.asked }, planned: { rows: planned.rows, links: planned.links, next: planned.next, asked: planned.asked },
+        cleared: cleared.hidden, inHand });
+      expect(stopsRead.stops > 20000 && stopsRead.numbers === stopsRead.stops, 'the stops of public transport are read when a card asks for them');
+      expect(whole.title === 'By public transport' && whole.heads.join() === 'Getting there,Back to the start' && whole.stops.length === 2
+        && names(whole.rows[0], whole.stops[0], startStops, 'start') && names(whole.rows[1], whole.stops[1], endStops, 'end'),
+        `a route's card names the stop nearest to its start and the one nearest to its end, with what stops there and how far it is (${whole.stops.join(' / ')})`);
+      expect(whole.links.join(' ') === `${SBB}?nach=${whole.stops[0]} ${SBB}?von=${whole.stops[1]}&nach=${whole.stops[0]}&suche=true`,
+        'with SBB\'s timetable to the first, and from the second back to the first');
+      expect(/crow flies/.test(whole.note) && /Federal Office of Transport/.test(whole.note), 'it says that the distances are as the crow flies, and whose the stops are');
+      expect(!unseen.outOfSight || unseen.asked === 0, 'the timetable is not asked before the block is looked at');
+      expect(first.asked.length === 1 && first.asked[0] === `${endStops.find((s) => s.name === whole.stops[1])?.number} ${startStops.find((s) => s.name === whole.stops[0])?.number} 4`,
+        'once it is, the next connections from the stop at the end to the one at the start are asked for, once');
+      expect(seen.next.length === 3 && seen.next.every((line, n) => new RegExp(`^(\\w{3} )?${first.leaves[n]} – \\d\\d:\\d\\d 39 min, (direct|1 change)$`).test(line)),
+        `the next three that have not left are listed: when they leave and arrive, how long they take, how often one changes (${seen.next[0]})`);
+      expect(/Timetable data: opentransportdata\.swiss/.test(seen.credit ?? ''), 'and the source of the timetable is named');
+      expect(wayBack.stops.join('|') === [...whole.stops].reverse().join('|') && wayBack.asked.length === 2
+        && wayBack.asked[1] === first.asked[0].split(' ').slice(0, 2).reverse().concat('4').join(' '), 'the way back gets there by the other stop, and back from the first');
+      expect(again.next === 3 && again.asked === 2, 'an answer is kept: the way out again shows its connections without asking');
+      const both = unanswered.stops.every(Boolean);
+      expect(unanswered.heads.join() === 'Getting there,Back to the start' && rowFits(unanswered.rows[0], unanswered.stops[0], unanswered.expected[0], 'start')
+        && rowFits(unanswered.rows[1], unanswered.stops[1], unanswered.expected[1], 'end') && unanswered.asked === (both ? 3 : 2),
+        `a stage has the stops at its own two ends, or says where there is none, and asks about a way back that there is (${unanswered.rows.join(' / ')})`);
+      expect(unanswered.next.length === 0 && unanswered.credit === null && unanswered.links.length === unanswered.stops.filter(Boolean).length && unanswered.status === '',
+        'and without an answer the stops and the links stand alone, with no word about it');
+      expect(round.heads.join() === 'Getting there and back' && round.stops.length === 1 && names(round.rows[0], round.stops[0], round.expected, 'start')
+        && round.links.join() === `${SBB}?nach=${round.stops[0]}` && round.asked === unanswered.asked,
+        `a round trip has one stop, to get there and back by, and asks for no connections (${round.stops[0]})`);
+      expect(planned.heads.join() === 'Getting there,Back to the start' && names(planned.rows[0], planned.stops[0], planned.expected[0], 'start')
+        && names(planned.rows[1], planned.stops[1], planned.expected[1], 'end')
+        && planned.links.join(' ') === `${SBB}?nach=${planned.stops[0]} ${SBB}?von=${planned.stops[1]}&nach=${planned.stops[0]}&suche=true`,
+        `a planned ${about.trip} has the same: to the stop nearest to where it starts, and back from the one nearest to where it ends (${planned.stops.join(' / ')})`);
+      expect(planned.next.length === 3 && planned.asked === `${planned.expected[1].find((s) => s.name === planned.stops[1])?.number} ${planned.expected[0].find((s) => s.name === planned.stops[0])?.number} 4`,
+        'with the next connections back');
+      expect(cleared.hidden, 'and it goes when the plan is cleared');
+      expect(!inHand.wider && inHand.next === 3, 'on a phone it is no wider than the screen');
+    }
 
     // ---- the switch between modes: the other one opens on the same part of the map, with nothing carried over
     const two = await open(`${url}#map=10.5/46.62/8.42&mode=${id}&route=${about.route}`);

@@ -2,8 +2,9 @@
 -- and <target>/trails/manifest.json. The whole of it is some 15 MB, so it is cut up:
 --
 --   links.parquet        every edge without its line: the junctions it joins, how many
---                        pieces it is cut into, the cell it is in. Enough to find a way
---                        across the country.
+--                        pieces it is cut into, the cell it is in, the category of trail
+--                        it is. Enough to find a way across the country, and one that
+--                        keeps to the trails a hiker accepts.
 --   cells.parquet        the cells, each with the box its edges lie in
 --   cell-<cell>.parquet  the edges of one cell with their lines and heights, read when
 --                        the map shows that cell or a hike runs through it
@@ -17,7 +18,7 @@ SET VARIABLE target = (SELECT target FROM build) || '/trails';
 
 -- The files are written once a day and read many times: packed as tightly as still
 -- writes in seconds.
-COPY (SELECT id, a, b, parts::SMALLINT AS parts, cell::SMALLINT AS cell FROM trail_edge ORDER BY id)
+COPY (SELECT id, a, b, parts::SMALLINT AS parts, cell::SMALLINT AS cell, category::TINYINT AS category FROM trail_edge ORDER BY id)
   TO (getvariable('target') || '/links.parquet') (FORMAT parquet, COMPRESSION zstd, COMPRESSION_LEVEL 19, PARQUET_VERSION v2);
 
 COPY (SELECT cell::SMALLINT AS cell, edges::INTEGER AS edges, round(km, 1) AS km,

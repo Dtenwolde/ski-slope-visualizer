@@ -9,6 +9,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, devices } from 'playwright-core';
 import { serve } from '../../scripts/serve.mjs';
+import { standIn } from './forecast.mjs';
 
 const [address, shots = 'out'] = process.argv.slice(2);
 await mkdir(shots, { recursive: true });
@@ -22,6 +23,7 @@ const print = (title, value) => console.log(`\n## ${title}\n${typeof value === '
 
 async function open(device) {
   const context = await browser.newContext({ ...devices[device] });
+  await standIn(context);
   const page = await context.newPage();
   page.on('console', (m) => { if (m.type() === 'error') problems.push(`${device}: ${m.text()}`); });
   page.on('pageerror', (e) => problems.push(`${device}: ${e}`));

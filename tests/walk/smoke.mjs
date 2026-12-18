@@ -13,6 +13,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { serve } from '../../scripts/serve.mjs';
+import { standIn } from './forecast.mjs';
 
 const shots = process.argv[2] ?? 'out';
 await mkdir(shots, { recursive: true });
@@ -29,6 +30,7 @@ const VIEWPORT = { width: 1500, height: 950 };
 async function open(address, { context = null, settled = true, prepare = null } = {}) {
   // A page whose requests are held back or rewritten here gets no service worker: its requests would pass these by.
   const page = context ? await context.newPage() : await browser.newPage({ viewport: VIEWPORT, serviceWorkers: prepare ? 'block' : 'allow' });
+  if (!context) await standIn(page.context());
   await prepare?.(page);
   page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
   page.on('pageerror', (e) => problems.push(String(e)));
@@ -261,7 +263,8 @@ try {
   expect(parts.every((part, i) => part === `${route.stops[i]} to ${route.stops[i + 1]}`), 'each part is headed by its two stops');
   expect(closed.tab === 'route' && closed.screens <= 1, 'the route with its steps closed fits the panel');
   expect(leg.length >= 1 && leg.every((kind) => kind === 'leg'), 'a step points at its stretch on the map');
-  expect((await page.locator('.pin').count()) === 3, 'one pin per stop');
+  // The village is the start and the end: the end has no pin of its own, which would lie on the start's.
+  expect((await rows(page, '.pin')).join() === 'A,B', 'one pin per stop, and none for an end that is the start');
   expect(!/DuckPGQ|ms\b/.test(await text(page, '#route-result')), 'no engine talk in the route');
   const took = /(\d+ min|\d+ h \d\d)$/;
   expect(/, about (\d+ min|\d+ h \d\d): /.test(await text(page, '#route-result')) && partLines.every((line) => line.includes(', about '))
@@ -294,6 +297,25 @@ try {
   print('GPX', { ...gpx, downloaded: download.suggestedFilename() });
   expect(gpx.wellFormed && gpx.waypoints === 3 && gpx.tracks === 2 && gpx.points > 200, 'the route as GPX: a waypoint per stop, a track per part');
   expect(gpx.heights === gpx.points + gpx.waypoints && gpx.lowest > 1500 && gpx.highest > 3700 && gpx.highest < 3900, 'every point of the GPX file has its height');
+
+  // ---- the route kept on this device, and forgotten again (from another mode and another page: tests/walk/routes.mjs)
+  const keep = () => page.evaluate(() => {
+    const button = document.getElementById('route-save'), box = document.getElementById('saved');
+    return { button: button.hidden ? null : `${button.textContent}${button.disabled ? ', done' : ''}`, list: box.hidden ? null : box.querySelector('summary').textContent,
+      rows: [...box.querySelectorAll('li')].map((li) => li.textContent.replace(/\s+/g, ' ').trim()), current: box.querySelectorAll('li[aria-current]').length,
+      address: JSON.parse(localStorage.getItem('ski-saved') ?? '[]')[0]?.address ?? null };
+  });
+  const unkept = await keep();
+  await page.click('#route-save');
+  const kept = await keep();
+  await page.click('#saved li .out');
+  const unkeptAgain = await keep();
+  print('The route kept on this device', { unkept, kept, unkeptAgain });
+  expect(unkept.button === 'Save' && unkept.list === null, 'a route that is found can be saved');
+  expect(kept.button === 'Saved, done' && kept.list === 'Saved on this device (1)' && kept.rows.length === 1 && kept.current === 1
+    && /^.+ to .+ski · [\d.,]+ k?m, about .+ · \d+ \w+×$/.test(kept.rows[0]) && /^tab=route&stops=[^&]+&tier=\w+$/.test(kept.address),
+    `saved, it is listed under the route with what it is, and what is kept is its address (${kept.rows[0]})`);
+  expect(unkeptAgain.button === 'Save' && unkeptAgain.list === null && unkeptAgain.address === null, 'and it can be forgotten again');
   expect(download.suggestedFilename() === 'ski-route.gpx', 'the button downloads the GPX file');
   await page.hover('#search');
   const address = await page.evaluate(() => location.href);
@@ -594,6 +616,13 @@ try {
   await three.evaluate(() => skiApp.map.jumpTo({ pitch: 60 }));
   const tilted = { ...(await underneath(three)), asked: asked() };
   await three.evaluate(() => skiApp.map.jumpTo({ pitch: 0 }));
+  // over it, the slopes steeper than 30 degrees, with their key
+  await three.click('#layer-steep');
+  const steepKey = () => three.evaluate(() => (document.getElementById('steep-key').hidden ? null : document.getElementById('steep-key').innerText.replace(/\s+/g, ' ').trim()));
+  const steepOn = { ...(await underneath(three)), asked: asked(), key: await steepKey() };
+  await three.click('#layers-toggle');
+  steepOn.keyWithTheListClosed = await steepKey();
+  await shot(three, '12-basemap-steep-slopes');
   await switchTo(three, 'Hiking', 'hiking');
   const carried = { ...(await underneath(three)), asked: asked() };
   await three.close();
@@ -608,7 +637,7 @@ try {
   const forgotten = { ...(await underneath(afterwards)), asked: asked() };
   await afterwards.close();
   await based.close();
-  print('The basemap', { plain, photo, drawn, tilted, carried, remembered, fromLink, backToMap, forgotten });
+  print('The basemap', { plain, photo, drawn, tilted, steepOn, carried, remembered, fromLink, backToMap, forgotten });
   expect(plain.chosen === 'Map' && plain.pictures === '' && plain.shapes > 30 && plain.names > 10 && plain.white === 0 && plain.asked === '' && plain.address === '',
     'the page opens on the plain map, and asks for no picture');
   expect(photo.chosen === 'Satellite' && photo.pictures === 'base-satellite' && photo.shapes === 0 && photo.names > 10 && photo.white >= photo.names - 1
@@ -619,8 +648,12 @@ try {
     'the national map takes its place, in the winter edition for skiing, with its own names');
   expect(drawn.levels === null || !drawn.levels.includes(','), 'seen from above, the national map is of one zoom level: no seams');
   expect(tilted.levels === null || tilted.levels.includes(','), 'tilted, it is finer close by than far off');
-  expect(carried.chosen === 'Topo' && carried.pictures === 'base-topo' && carried.asked === 'ch.swisstopo.pixelkarte-farbe' && carried.address === 'mode=hiking&base=topo' && carried.runsOnScreen,
-    'the choice goes along to another mode, where the national map is the ordinary edition');
+  expect(steepOn.pictures === 'base-topo,steep' && steepOn.asked === 'ch.swisstopo.hangneigung-ueber_30' && steepOn.address === 'base=topo&steep=1'
+    && steepOn.key === '30° 35° 40° 45° 50°+' && steepOn.keyWithTheListClosed === steepOn.key && steepOn.runsOnScreen,
+    'the slopes steeper than 30 degrees go over the basemap and under the runs, with a key that stays when the list is closed');
+  expect(carried.chosen === 'Topo' && carried.pictures === 'base-topo,steep' && carried.asked.split(',').sort().join() === 'ch.swisstopo.hangneigung-ueber_30,ch.swisstopo.pixelkarte-farbe'
+    && carried.address === 'mode=hiking&base=topo&steep=1' && carried.runsOnScreen,
+    'both go along to another mode, where the national map is the ordinary edition');
   expect(remembered.chosen === 'Topo' && remembered.pictures === 'base-topo' && remembered.address === 'base=topo', 'the choice made by hand is remembered on the next visit');
   expect(fromLink.chosen === 'Satellite' && fromLink.pictures === 'base-satellite' && fromLink.address === 'base=satellite', 'an address that names a basemap opens on that one');
   expect(backToMap.chosen === 'Map' && backToMap.pictures === '' && backToMap.shapes === plain.shapes && backToMap.names === plain.names && backToMap.white === 0 && backToMap.address === '',
@@ -724,6 +757,7 @@ try {
 
   // ---- a second visit takes the files from the browser's own store; one that has changed since is fetched again
   const visitor = await browser.newContext({ viewport: VIEWPORT, serviceWorkers: 'block' });
+  await standIn(visitor);
   const firstVisit = await open(url, { context: visitor });
   const fetchedFirst = await firstVisit.evaluate(() => Object.values(skiApp.arrived).filter((f) => !f.kept).length);
   await firstVisit.close();

@@ -28,6 +28,10 @@
 //   find(text)  for the search box, see core/search.js
 //   pointer     what on the map answers to the pointer, see core/pointer.js
 //   arrived     how each of its data files came, see core/files.js
+//   keepArea(box)  only where the mode reads some of its data region by region: has the
+//               browser keep what there is of it for a box, [[west, south], [east, north]],
+//               for whoever keeps that area for use without a connection (core/keep.js).
+//               Resolves once it is kept, rejects if it cannot be had (optional)
 //   api         what it adds to window.skiApp, for the browser's console and the walk-throughs
 //
 // To add a mode: a folder js/modes/<id>/ whose index.js exports such an object, a line

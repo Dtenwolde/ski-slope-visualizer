@@ -5,6 +5,14 @@
 // tables of the mode, the route, the last forecast and bulletin, and the map of the places
 // that were looked at. In the hiking mode, whose trails come region by region: the trails
 // of the valley, and a hike over them that nobody planned while there was a connection.
+//
+// Two areas are kept on purpose besides (js/core/keep.js), and never looked at closely:
+// one in the ski mode, and one on a phone in the hiking mode, under the national map and
+// the steep slopes, from too far out for its trails to be read by looking. Without a
+// connection both have to be complete closer in, the second with its trails and a hike
+// over them. Then the stores of what is merely looked at are filled to the brim and the
+// map is looked at elsewhere, with a connection again: that pushes out the area that was
+// only looked at, and neither of the two that were kept. In the end one of them is dropped.
 // Prints what it saw and saves screenshots.
 //   node tests/walk/offline.mjs [screenshot folder]
 // It is Chrome: it does not show what Safari on an iPhone keeps.
@@ -12,6 +20,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { serve } from '../../scripts/serve.mjs';
+import { standIn, standDown } from './forecast.mjs';
 
 const shots = process.argv[2] ?? 'out';
 await mkdir(shots, { recursive: true });
@@ -19,12 +28,14 @@ const server = await serve('web', 0);
 const url = `http://127.0.0.1:${server.address().port}/`;
 const browser = await chromium.launch({ channel: 'chrome', headless: true });
 const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+await standIn(context);
 const problems = [], failures = [];
 const expect = (condition, what) => { if (!condition) failures.push(what); };
 const print = (title, value) => console.log(`\n## ${title}\n${typeof value === 'string' ? value : JSON.stringify(value, null, 1)}`);
 
-async function open(address, lost) {
+async function open(address, lost, size) {
   const page = await context.newPage();
+  if (size) await page.setViewportSize(size);
   page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
   page.on('pageerror', (e) => problems.push(String(e)));
   page.on('requestfailed', (r) => {
@@ -75,6 +86,46 @@ const hike = (page) => page.evaluate(async () => ({
   profile: document.querySelectorAll('#route-chart svg').length,
   drawn: (await skiApp.map.getSource('way').getData()).features.length,
 }));
+
+// The areas that are kept on purpose. Neither is looked at closer than this with a connection.
+const KEPT_SKI = 'map=11.5/46.84/9.22';           // Laax and Flims
+const KEPT_HIKE = 'map=10.8/47.27/9.4';           // the Alpstein, from too far out for the trails to show
+const HIKE_THERE = 'tab=plan&stops=9.45594%2C47.297%3B9.34285%2C47.24906';     // from Brülisau up the Säntis
+const PHONE = { width: 390, height: 844 };
+const MOST_TILES = 2500;                          // what one press may fetch (js/core/area.js)
+/** Presses "Keep this area offline" and then "Keep it": what the page said before and after, and how long it took. */
+async function keep(page) {
+  await page.waitForFunction(() => skiApp.map.loaded() && skiApp.map.areTilesLoaded(), null, { timeout: 60_000 });
+  await page.waitForTimeout(1500);
+  if (await page.locator('#layers-toggle').getAttribute('aria-expanded') !== 'true') await page.click('#layers-toggle');
+  await page.waitForSelector('#keep-area', { state: 'visible', timeout: 30_000 });
+  await page.click('#keep-area');
+  await page.waitForSelector('#keep-yes', { state: 'visible', timeout: 30_000 });
+  const asked = await page.locator('#keep .note').textContent();
+  const started = Date.now();
+  await page.click('#keep-yes');
+  await page.waitForFunction(() => document.getElementById('keep').dataset.state === 'idle', null, { timeout: 600_000 });
+  return { asked, said: await page.locator('#keep .note').textContent(), seconds: Math.round((Date.now() - started) / 1000) };
+}
+/** The areas kept, as the page has listed them, and how many files their store holds. */
+const areas = (page) => page.evaluate(async () => {
+  const store = await caches.open('ski-areas-v1');
+  const list = await (await store.match(new URL('kept-areas.json', location.href).href))?.json() ?? [];
+  return { files: (await store.keys()).length, persisted: await navigator.storage.persisted(),
+    list: list.map(({ name, mode, bytes, asked, part, kinds, files }) => ({ name, mode, megabytes: Math.round(bytes / 1e6), asked, part, fonts: files.length,
+      kinds: kinds.map((kind) => `${/(base|relief)\.vt|mapterhorn|pixelkarte[a-z-]*|swissimage|hangneigung/.exec(kind.tiles[0])[0]} ${kind.from}-${kind.to}`).join(', ') })) };
+});
+/** Looks at views of the map, closer and closer: [[zoom, [lon, lat]]], or [] for the view as it is. Resolves with how many requests were lost by then. */
+async function closer(page, lost, views) {
+  for (const [zoom, center] of views) {
+    if (zoom) await page.evaluate(([zoom, center]) => skiApp.map.jumpTo({ zoom, center, pitch: 0, bearing: 0 }), [zoom, center]);
+    await page.waitForTimeout(500);
+    await page.waitForFunction(() => skiApp.map.loaded() && skiApp.map.areTilesLoaded(), null, { timeout: 60_000 });
+    await page.waitForTimeout(2500);
+  }
+  return lost.length;
+}
+const megabytesIn = (text) => Number(/(\d+) MB/.exec(text)?.[1]);
 
 let failed;
 try {
@@ -147,10 +198,47 @@ try {
   await hiking.page.waitForTimeout(3000);
   const picturesKept = (await kept(hiking.page)).stores['ski-pictures-v1'] ?? 0;
   await hiking.page.locator('#base button', { hasText: 'Map' }).click();
-  expect(lostOnline.length === 0, 'with a connection no request is lost');
   await hiking.page.close();
 
+  // ---- with a connection: an area kept on purpose in the ski mode, looked at from this far only
+  const keeping = await open(`${url}#${KEPT_SKI}`, lostOnline);
+  const skiKept = await keep(keeping.page);
+  const afterSki = await areas(keeping.page);
+  print('An area kept, in the ski mode', { ...skiKept, ...afterSki, kept: await kept(keeping.page) });
+  await keeping.page.screenshot({ path: join(shots, 'offline-1d-an-area-kept.png') });
+  const [skiArea] = afterSki.list;
+  expect(/^About \d+ MB for what is in view: the map as close in as it goes\.$/.test(skiKept.asked), 'before it starts, the page says what keeping the area in view takes');
+  expect(/^Kept: .+, \d+ MB\. It shows without a connection now\.$/.test(skiKept.said) && afterSki.list.length === 1 && !skiArea.part,
+    'the area is kept whole, and the page says so');
+  expect(skiArea.megabytes > 20 && megabytesIn(skiKept.asked) > 0.6 * skiArea.megabytes && megabytesIn(skiKept.asked) < 1.6 * skiArea.megabytes,
+    'what it took is roughly what the page said it would');
+  expect(skiArea.asked > 100 && skiArea.asked <= MOST_TILES + skiArea.fonts && skiKept.seconds >= skiArea.asked / 25 - 1,
+    'no more is fetched than one press may fetch, and no faster than 25 files a second');
+  expect(/^(base|relief)\.vt 5-14, (base|relief)\.vt 5-14, mapterhorn 5-12$/.test(skiArea.kinds) && !/^\d/.test(skiArea.name),
+    'the base map and the terrain are kept from the country as a whole down to their finest level, under the name of a place');
+  await keeping.page.close();
+
+  // ---- and one on a phone in the hiking mode: the national map, the steep slopes, and trails that looking from this far never read
+  const pocket = await open(`${url}#${KEPT_HIKE}&mode=hiking&base=topo&steep=1`, lostOnline, PHONE);
+  const unreadYet = await hike(pocket.page);
+  const hikeKept = await keep(pocket.page);
+  const afterHike = await areas(pocket.page);
+  const regionsKept = (await hike(pocket.page)).regions;
+  print('An area kept on a phone, in the hiking mode', { regionsReadBefore: unreadYet.regions, regionsKept, ...hikeKept, ...afterHike, kept: await kept(pocket.page) });
+  await pocket.page.screenshot({ path: join(shots, 'offline-1e-an-area-kept-on-a-phone.png') });
+  const hikeArea = afterHike.list.find((area) => area.mode === 'hiking');
+  expect(unreadYet.regions === 0 && unreadYet.trails === 0 && regionsKept >= 1, 'the trails of the area are fetched with it, though they were not on the map');
+  expect(/^About \d+ MB for what is in view: the map as close in as it goes, the national map at 1:25,000 and the slopes steeper than 30°\.$/.test(hikeKept.asked)
+    && /^Kept: .+, \d+ MB\./.test(hikeKept.said) && afterHike.list.length === 2 && hikeArea && !hikeArea.part,
+    'on a phone the area is kept with the national map and the steep slopes');
+  expect(/pixelkarte-farbe 5-15, hangneigung 5-14$/.test(hikeArea?.kinds) && !/^\d/.test(hikeArea?.name) && hikeArea?.asked <= MOST_TILES + hikeArea?.fonts,
+    'the national map is kept down to its 1:25,000 sheet, under the name of a place though the map shows none of its own');
+  expect(megabytesIn(hikeKept.asked) > 0.6 * hikeArea?.megabytes && megabytesIn(hikeKept.asked) < 1.6 * hikeArea?.megabytes, 'and takes roughly what the page said');
+  expect(lostOnline.length === 0, 'with a connection no request is lost');
+  await pocket.page.close();
+
   // ---- without one: the same address
+  await standDown(context);
   await context.setOffline(true);
   const lost = [];
   const again = await open(address, lost);
@@ -208,6 +296,43 @@ try {
   await walking.page.locator('#base button', { hasText: 'Map' }).click();
   await walking.page.click('#layers-toggle');
 
+  // ---- without one, the area kept in the ski mode: closer in than it was ever looked at
+  const lostKept = [];
+  const there = await open(`${url}#${KEPT_SKI}`, lostKept);
+  const skiViews = [[], [12.6, [9.2, 46.85]], [13.6, [9.26, 46.83]], [14.7, [9.2, 46.85]], [16, [9.17, 46.86]]];
+  const skiLost = await closer(there.page, lostKept, skiViews);
+  const skiThere = await there.page.evaluate(() => ({ status: document.getElementById('status').textContent, complete: skiApp.map.areTilesLoaded(),
+    runsOnScreen: skiApp.map.queryRenderedFeatures({ layers: ['run-hit'] }).length, zoom: skiApp.map.getZoom() }));
+  print('Without a connection, the area kept in the ski mode', { ...skiThere, views: skiViews.length, requestsLost: count(lostKept) });
+  await there.page.screenshot({ path: join(shots, 'offline-2e-the-area-kept-close-in.png') });
+  expect(skiThere.status.startsWith('No connection.') && skiLost === 0 && skiThere.complete && skiThere.runsOnScreen > 0,
+    'the area kept in the ski mode is complete at every level down to the finest, though it was never looked at closely');
+  await there.page.close();
+
+  // ---- and the one kept on a phone in the hiking mode: its maps, its trails, and a hike over them
+  const lostPocket = [];
+  const pocketAgain = await open(`${url}#${KEPT_HIKE}&mode=hiking&base=topo&steep=1&${HIKE_THERE}`, lostPocket, PHONE);
+  await pocketAgain.page.waitForFunction(() => !document.getElementById('route-gpx').hidden, null, { timeout: 60_000 });
+  const hikeThere = await hike(pocketAgain.page);
+  const withSteep = await closer(pocketAgain.page, lostPocket, [[], [11.6, [9.4, 47.27]], [12.6, [9.41, 47.28]], [13.4, [9.41, 47.28]]]);
+  const trailsThere = (await hike(pocketAgain.page)).trails;
+  await pocketAgain.page.screenshot({ path: join(shots, 'offline-2f-the-area-kept-on-a-phone.png') });
+  // the steep slopes are kept as fine as their grid of 10 m; the national map and the plain map further in
+  await pocketAgain.page.click('#layers-toggle');
+  await pocketAgain.page.click('#layer-steep');
+  const withoutSteep = await closer(pocketAgain.page, lostPocket, [[13.6, [9.41, 47.28]], [14.4, [9.41, 47.28]]]);
+  await pocketAgain.page.locator('#base button', { hasText: 'Map' }).click();
+  const plain = await closer(pocketAgain.page, lostPocket, [[14.4, [9.41, 47.28]], [15.5, [9.43, 47.29]]]);
+  print('Without a connection, the area kept on a phone in the hiking mode', { ...hikeThere, trailsCloseIn: trailsThere,
+    requestsLost: { withTheSteepSlopes: withSteep, nationalMapCloser: withoutSteep, plainMapCloser: plain } });
+  await pocketAgain.page.screenshot({ path: join(shots, 'offline-2g-the-area-kept-on-a-phone-plain-map.png') });
+  expect(hikeThere.status.startsWith('No connection.') && !/could be read/.test(hikeThere.status) && trailsThere > 500,
+    'the trails of the area kept are there without a connection, though they were never on the map with one');
+  expect(hikeThere.graph && hikeThere.stops.join() === 'Brülisau,Säntis' && /^[\d,.]+ km, about /.test(hikeThere.result) && hikeThere.profile === 1 && hikeThere.drawn > 0,
+    'and a hike is planned over them');
+  expect(plain === 0, 'the national map, the steep slopes and the plain map of the area kept are complete closer in, and no request is lost');
+  await pocketAgain.page.close();
+
   // ---- a place never looked at: no base map there, but the runs and lifts are the page's own
   const before = problems.length;                 // the map tiles that are missing there are no fault
   const elsewhere = await again.page.evaluate(async () => {
@@ -237,6 +362,85 @@ try {
     'where the trails were never read the page says so, and shows the numbered routes, which it has whole');
   expect(unread.stop.stops === 0 && /have not been read on this device yet/.test(unread.stop.said), 'and a stop cannot be set there, which the plan says in words of its own');
   await walking.page.close();
+  await again.page.close();
+
+  // ---- with a connection again: the stores of what is merely looked at are filled to the brim, and the map is looked at elsewhere
+  await context.setOffline(false);
+  await standIn(context);
+  const keptBefore = await (async () => {
+    const lostBrowsing = [];
+    const browsing = await open(`${url}#map=12.5/46.82/8.4`, lostBrowsing);          // around Engelberg
+    const held = (await areas(browsing.page)).files;
+    await browsing.page.evaluate(async () => {
+      // as many tiles as each store holds, of levels that the map never asks for: the stand-ins for a long look around
+      const fill = async (name, address) => {
+        const store = await caches.open(name);
+        for (let i = 0; i < 1500; i++) await store.put(address(i), new Response('x'));
+      };
+      await fill('ski-tiles-v1', (i) => `https://vectortiles0.geo.admin.ch/tiles/ch.swisstopo.base.vt/v1.0.0/20/${i}/0.pbf`);
+      await fill('ski-pictures-v1', (i) => `https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/3857/22/${i}/0.jpeg`);
+    });
+    // the service worker trims a store with every hundredth tile it adds: more than a hundred new ones for each
+    const around = [[8.4, 46.82], [8.55, 46.82], [8.7, 46.82], [8.4, 46.72], [8.55, 46.72], [8.7, 46.72], [8.4, 46.92]].map((center) => [12.5, center]);
+    await closer(browsing.page, lostBrowsing, around);
+    await browsing.page.click('#layers-toggle');
+    await browsing.page.locator('#base button', { hasText: 'Topo' }).click();
+    await closer(browsing.page, lostBrowsing, around.slice(0, 4));
+    await browsing.page.locator('#base button', { hasText: 'Map' }).click();      // the choice is remembered: the plain map again
+    const now = await kept(browsing.page);
+    print('With a connection again, after a long look elsewhere', { stores: now.stores, areasKeptBefore: held, requestsLost: count(lostBrowsing) });
+    expect(now.stores['ski-tiles-v1'] >= 1500 && now.stores['ski-tiles-v1'] < 1600 && now.stores['ski-pictures-v1'] >= 1500 && now.stores['ski-pictures-v1'] < 1600,
+      'what is merely looked at is trimmed to what its stores hold');
+    expect(now.stores['ski-areas-v1'] === held && lostBrowsing.length === 0, 'and the areas kept lose nothing by it');
+    await browsing.page.close();
+    return held;
+  })();
+
+  // ---- without one again: the area that was only looked at has been pushed out, the two that were kept have not
+  await standDown(context);
+  await context.setOffline(true);
+  const lostZermatt = [];
+  const pushed = await open(address, lostZermatt);
+  await closer(pushed.page, lostZermatt, [[]]);
+  await pushed.page.close();
+  const lostAfter = [], quietFrom = problems.length;
+  const after = await open(`${url}#${KEPT_SKI}`, lostAfter);
+  const skiAfter = await closer(after.page, lostAfter, [[], [13.6, [9.26, 46.83]], [14.7, [9.2, 46.85]]]);
+  const pocketAfter = await open(`${url}#${KEPT_HIKE}&mode=hiking&base=topo&steep=1`, lostAfter, PHONE);
+  const hikeAfter = await closer(pocketAfter.page, lostAfter, [[], [12.6, [9.41, 47.28]]]);
+  const trailsAfter = (await hike(pocketAfter.page)).trails;
+  const quietAfter = problems.length === quietFrom;
+  await pocketAfter.page.screenshot({ path: join(shots, 'offline-4-kept-after-a-long-look-elsewhere.png') });
+  await pocketAfter.page.close();
+  print('Without a connection, after the long look elsewhere', { looked: { where: 'Zermatt', requestsLost: lostZermatt.length },
+    kept: { ski: skiAfter, hiking: hikeAfter, trails: trailsAfter, requestsLost: count(lostAfter) } });
+  expect(lostZermatt.length > 0, 'the area that was only looked at has been pushed out by the long look elsewhere');
+  expect(skiAfter === 0 && hikeAfter === 0 && trailsAfter > 500 && quietAfter, 'the areas that were kept have not: both are complete, and no request is lost');
+
+  // ---- the list of the areas: a name takes the map there, and the cross drops one
+  await after.page.click('#layers-toggle');
+  await after.page.waitForSelector('#kept-areas li', { state: 'visible', timeout: 30_000 });
+  const names = await after.page.locator('#kept-areas .name').allTextContents();
+  await after.page.locator('#kept-areas .name').nth(1).click();
+  await after.page.waitForTimeout(500);
+  await after.page.waitForFunction(() => !skiApp.map.isMoving(), null, { timeout: 30_000 });
+  const went = await after.page.evaluate(() => ({ lon: skiApp.map.getCenter().lng, lat: skiApp.map.getCenter().lat, zoom: skiApp.map.getZoom() }));
+  await after.page.screenshot({ path: join(shots, 'offline-5-the-areas-kept.png') });
+  await after.page.locator('#kept-areas .drop').first().click();
+  await after.page.waitForFunction(() => /is dropped\.$/.test(document.querySelector('#keep .note').textContent), null, { timeout: 120_000 });
+  const left = await areas(after.page);
+  const missing = await after.page.evaluate(async () => {
+    const { addressesOf } = await import(new URL('js/core/area.js', location.href).href);
+    const store = await caches.open('ski-areas-v1');
+    const [area] = await (await store.match(new URL('kept-areas.json', location.href).href)).json();
+    const held = await Promise.all(addressesOf(area).map((one) => store.match(one, { ignoreVary: true })));
+    return { files: held.length, missing: held.filter((file) => !file).length };
+  });
+  print('The areas kept', { names, went, filesBefore: keptBefore, left, ofTheOneLeft: missing });
+  expect(names.length === 2 && Math.abs(went.lon - 9.4) < 0.01 && Math.abs(went.lat - 47.27) < 0.01, 'the name of an area in the list takes the map there');
+  expect(left.list.length === 1 && left.list[0].mode === 'hiking' && left.files < keptBefore && left.files > 100 && missing.missing === 0,
+    'an area is dropped by its cross, and the other one loses nothing by it');
+  await after.page.close();
 
   const quiet = problems.slice(0, before);
   if (quiet.length) print('Problems in the browser', [...new Set(quiet)].join('\n'));

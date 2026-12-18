@@ -33,14 +33,32 @@ signposted hiking trail of the country.
   among them, with the walking time of every stage in each direction. Zoomed in, the map
   shows every signposted trail of the country (67,000 km, of which the numbered routes
   are a sixth), coloured as it is signposted: hiking trail, mountain trail or alpine
-  trail. A hike is planned over all of them.
+  trail. A hike is planned over them, and keeps to what its hiker accepts: hiking trails
+  only, mountain trails too (the usual), or alpine trails too. Where there is no way
+  within that, it takes the easiest there is and says so.
+- **Round trips**: from a start, hikes that come back to it after about so many hours,
+  one to eight, to leaf through. Each is a hike like any other: its corners can be
+  dragged, and it has its heights, its GPX file and its link.
+- **By public transport**: a route, a stage of it and a planned ride or hike name the
+  stop nearest to where they start and the one nearest to where they end, with SBB's
+  timetable to the first and from the second back to it, and the next connections back.
+- **Saved**: a ski route, a planned ride, a hike or a round trip is kept on the device
+  with "Save" and listed under the plan, in every mode, to open again later. There is no
+  account: the list is in the browser and nowhere else.
 - **Three basemaps**: behind "Layers", the map under the lines can be swisstopo's aerial
   photos or its national map instead (the winter edition, with ski routes, while skiing).
-  The choice is part of a link and is remembered.
+  The choice is part of a link and is remembered. Over any of them, the slopes steeper
+  than 30° can be shown: where avalanches start.
 - **On the mountain**: add the page to a phone's home screen and it opens without a
   connection, with the runs, the lifts, the last forecast and the map of the places you
   have looked at before; in the hiking mode with the trails of the valleys you have
-  looked at, and hikes can be planned there.
+  looked at, and hikes can be planned there. To be sure of a valley, keep it before you
+  go: "Keep this area offline", behind "Layers", fetches the map of what is in view down
+  to its finest level, with the aerial photos or the national map if one of them is
+  chosen, and in the hiking mode the trails. It says how many megabytes that takes
+  before it starts: some 10 MB for a village, 35 MB for a valley on a phone, 50 to 90 MB
+  for one on a large screen. An area kept this way stays until you drop it, whatever you
+  look at afterwards.
 - **SQL console**: every number and shape on the page comes out of a SQL query that runs
   in the browser, and the console runs your own on the same tables.
 
@@ -74,19 +92,34 @@ from swisstopo. Its steps run between those above (`npm run build:hiking` has th
 |---|---|---|
 | Fetch | `scripts/hiking/fetch.sh` | swisstopo's hiking trails (swissTLM3D), from data.geo.admin.ch (200 MB zipped) |
 | Build | `scripts/hiking/trails-prepare.sql`, `trails-derive.sql` | The 409,000 stretches of trail joined into 142,000 between junctions, each with its category, its surface, its heights and the numbered routes that run over it; each numbered stretch gets the category of the trail it lies on |
-| Export | `scripts/hiking/trails-export.sql` | `web/data/hiking/trails/`: one file for each of 146 squares of 20 km (`cell-*.parquet`, 93 kB on average, 14 MB in all), a list of them, and `links.parquet` (0.4 MB): every stretch without its line, which is what a hike is found over |
+| Export | `scripts/hiking/trails-export.sql` | `web/data/hiking/trails/`: one file for each of 146 squares of 20 km (`cell-*.parquet`, 93 kB on average, 14 MB in all), a list of them, and `links.parquet` (0.5 MB): every stretch without its line but with its category, which is what a hike is found over |
 | Check | `scripts/hiking/trails-check.sql` | As for ski |
 
 The page reads a square when the map comes to it, zoomed in, or when a hike runs through
 it; a visitor who looks at one valley fetches a few hundred kilobytes of trails and not
 14 MB. The trails are the one place where the page does not have all of its data from
-the start: without a connection it has the squares it has read before.
+the start: without a connection it has the squares it has read before, and those of an
+area that was kept on purpose (`core/keep.js`).
 
-The page fetches the forecast (Open-Meteo) and the avalanche bulletin (SLF) itself, so
-those are always today's. `.github/workflows/pages.yml` rebuilds and publishes on every
-push and once a day; the SchweizMobil files, which change a few times a year, and
-swisstopo's trails, which come out once a year, are downloaded once a month and kept in
-the workflow's cache in between.
+The three modes share one more file, the stops of public transport, for getting to a
+route and back from its end:
+
+| Step | Where | What |
+|---|---|---|
+| Fetch | `scripts/transit/fetch.sh` | The Federal Office of Transport's list of every station and stop, from data.geo.admin.ch (3 MB zipped) |
+| Build, export, check | `scripts/transit/build.sql` | `web/data/transit/stops.parquet` (0.4 MB) and its hash: the 27,000 stops where passengers get on and off, each with its number, its name, what stops there and where it lies |
+
+The page reads it when a route's card or a plan first asks for it (`kits/routes/transit.js`),
+finds the nearest stop with a query like any other, and links to SBB's timetable by the
+stops' names. The next connections come from [transport.opendata.ch](https://transport.opendata.ch),
+asked by the stops' numbers once that part of the panel is looked at, and kept for five minutes.
+
+The page fetches the forecast (Open-Meteo), the avalanche bulletin (SLF) and the next
+connections (transport.opendata.ch) itself, so those are always today's.
+`.github/workflows/pages.yml` rebuilds and publishes on every push and once a day; the
+SchweizMobil files, which change a few times a year, and swisstopo's trails, which come
+out once a year, are downloaded once a month and kept in the workflow's cache in
+between, the stops of public transport, which come out every week, once a week.
 
 ## How the page is put together
 
@@ -104,6 +137,7 @@ skiing), and the switch above the tabs opens another on the same part of the map
 | `web/js/kits/routes/` | What modes of one kind share. This kit is a whole mode of signposted routes: its tables, layers, colourings, views (routes, network, plan) and routing; and, for a mode that has one, a wider network of every signposted way, read region by region (`wider.js`) |
 | `web/js/modes/cycling/`, `web/js/modes/mtb/`, `web/js/modes/hiking/` | Three modes made with that kit: one file each, which says what is particular to it (its words, its classes of route, gradient classes, how fast one gets on; for hiking also the categories of trail and its wider network) |
 | `scripts/ski/`, `scripts/routes/`, `scripts/cycling/`, `scripts/mtb/`, `scripts/hiking/` | The builds, which write `web/data/<mode>/` |
+| `scripts/transit/` | The build of the stops of public transport, `web/data/transit/`, which the modes made with the kit share |
 
 Three rules keep this apart, and `npm test` checks them: nothing in `core/` imports from a
 mode or a kit, or names one; a kit imports only from `core/` and its own folder, and names
@@ -172,10 +206,12 @@ npm run serve      # http://localhost:8080
 ```
 
 `npm run build` builds again from data already fetched; `npm run build:ski`,
-`build:cycling`, `build:mtb` and `build:hiking` build one mode. The three modes of
-signposted routes alone need only `sh scripts/routes/fetch.sh` (about 320 MB) and, for
-hiking, `sh scripts/hiking/fetch.sh` (200 MB); the cycling and mountain bike builds take
-a few seconds each, the hiking build half a minute. Two checks need neither data nor
+`build:cycling`, `build:mtb` and `build:hiking` build one mode, `build:transit` the stops
+of public transport. The three modes of signposted routes alone need only
+`sh scripts/routes/fetch.sh` (about 320 MB), for hiking `sh scripts/hiking/fetch.sh`
+(200 MB), and for the stops `sh scripts/transit/fetch.sh` (3 MB); the cycling and
+mountain bike builds take a few seconds each, the hiking build half a minute, the stops
+a second. Two checks need neither data nor
 a browser, and run on every push (`.github/workflows/checks.yml`):
 
 ```sh
@@ -188,15 +224,21 @@ visitor would see:
 
 ```sh
 npm run smoke      # ski, desktop: every tab, colouring, route and console example, and the switch between modes
-npm run routes     # cycling, mountain bike and hiking: the list, a route's card, the network, every trail close in, a planned ride or hike, the console, a phone
+npm run routes     # cycling, mountain bike and hiking: the list, a route's card, the network, every trail close in, a planned ride or hike, the console, public transport, a phone
 npm run phone      # ski at phone and tablet sizes, with taps
-npm run offline    # a visit with a connection, then one without, in three modes
+npm run offline    # a visit with a connection, then one without, in three modes; two areas kept on purpose, which looking elsewhere does not push out
 npm run startup    # how the page starts: the first picture before the spatial extension, each part of the engine fetched once, return visits and deploys
 ```
 
 The ski walk-throughs ask Open-Meteo for the forecast as a new visitor would, for about a
 hundred ski areas at a time. More than three or four rounds within an hour run into its
-free hourly limit, and the forecast checks then fail until the hour is over.
+free hourly limit, and the forecast checks then fail until the hour is over; a few dozen
+rounds in a day run into its daily one, and they fail until the next day. With
+`FORECAST=made` in front (`FORECAST=made npm run smoke`) the walk-throughs do not ask the
+service at all and answer in its place with a made-up forecast
+(`tests/walk/forecast.mjs`): for working on the page. The timetable
+service is not asked by `npm run routes`, which answers in its place; a ride that
+`npm run offline` plans asks it once, as a visitor's would.
 
 `scripts/ski/dux.sql` and `scripts/ski/share.sql` are for looking at the ski tables in the
 DuckDB CLI or any other DuckDB client. `scripts/routes/route-check.sh cycling` (or `mtb`,
@@ -214,14 +256,17 @@ The code is under the [MIT licence](LICENSE). The data is not mine and keeps its
 | Runs, lifts, ski areas | [OpenSkiMap](https://openskimap.org), from © OpenStreetMap contributors | [ODbL](https://opendatacommons.org/licenses/odbl/) |
 | Cycling, mountain bike and hiking routes | [SchweizMobil](https://www.schweizmobil.ch/en) and the Federal Roads Office [ASTRA](https://www.astra.admin.ch/), the data sets "Veloland Schweiz", "Mountainbikeland Schweiz" and "Wanderland Schweiz" from [data.geo.admin.ch](https://data.geo.admin.ch) | Open government data: free to use, the source to be named |
 | Every signposted hiking trail, its category, surface and heights | [swisstopo](https://www.swisstopo.admin.ch), the data set "swissTLM3D Wanderwege" from [data.geo.admin.ch](https://data.geo.admin.ch) | Open government data: [free to use, the source to be named](https://www.swisstopo.admin.ch/ogd-conditions) |
+| Stops of public transport | [Federal Office of Transport](https://www.bav.admin.ch/) (öV-Haltestellen Bundesamt für Verkehr BAV), the data set "Public transport stops" from [data.geo.admin.ch](https://data.geo.admin.ch/browser/index.html#/collections/ch.bav.haltestellen-oev) | Open government data: [free to use, the source to be named](https://opendata.swiss/terms-of-use/#terms_by) |
+| The next connections | [transport.opendata.ch](https://transport.opendata.ch) of Opendata.ch, from the national timetable at [opentransportdata.swiss](https://opentransportdata.swiss/) | Free, without a key; the source of the timetable to be named. The timetable links lead to [SBB](https://www.sbb.ch/en) |
 | Forecast | [Open-Meteo](https://open-meteo.com/) | CC BY 4.0 |
 | Avalanche bulletin, measured snow depths | [WSL Institute for Snow and Avalanche Research SLF](https://www.slf.ch) | CC BY 4.0 |
-| Base map, aerial photos (SWISSIMAGE), national map | [swisstopo](https://www.swisstopo.admin.ch), the last two as tiles from [its map service](https://www.geo.admin.ch/en/wmts-available-services-and-data) | Open government data: free to use [within fair use](https://www.geo.admin.ch/en/general-terms-of-use-fsdi), the source to be named |
+| Base map, aerial photos (SWISSIMAGE), national map, slopes over 30° | [swisstopo](https://www.swisstopo.admin.ch), all but the first as tiles from [its map service](https://www.geo.admin.ch/en/wmts-available-services-and-data) | Open government data: free to use [within fair use](https://www.geo.admin.ch/en/general-terms-of-use-fsdi), the source to be named |
 | Terrain | [Mapterhorn](https://mapterhorn.com/attribution) | See its attribution page |
 
 The page is no substitute for the piste map, the signs on the mountain or the
 [SLF bulletin](https://www.slf.ch) itself: runs open and close, and the data can be wrong.
 The same holds for the routes and the trails: [SchweizMobil](https://www.schweizmobil.ch/en)
 says which are closed or diverted, and the page does not. A hike found here is the
-shortest over the signposted trails, whatever they are like: look at how it is signposted
-before setting out, an alpine trail asks for more than a hiking trail.
+shortest over the signposted trails of the categories its hiker accepts, whatever else
+they are like: look at how it is signposted before setting out, an alpine trail asks for
+more than a hiking trail.

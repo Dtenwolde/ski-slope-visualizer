@@ -89,6 +89,8 @@ try {
   fact('files', `${fmt(files.reduce((sum, f) => sum + f.bytes, 0) / 1e6, 1)} MB of data in ${files.length} files, ${files.filter((f) => f.kept).length} of them held by this browser from an earlier visit`);
   mark('settled');
   window.skiApp.settled = true;
+  // Behind "Layers": an area of the map, kept on purpose for use without a connection. No part of the start.
+  import('./core/keep.js').then(({ keepAreas }) => keepAreas(mode)).catch(() => {});
   // For the next visit, with or without a connection. `kept`: how many files that added, null without a service worker.
   window.skiApp.offline = { controlled: await controlled, kept: await keepLoaded() };
 } catch (error) {

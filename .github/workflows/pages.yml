@@ -3,8 +3,9 @@
 #
 # What the daily run refreshes: the measured snow depths from SLF, which a browser cannot
 # fetch itself. The forecast and the avalanche bulletin are fetched live by the page.
-# The runs and lifts are refreshed once a week, the cycling, mountain bike and hiking
-# routes and the hiking trails once a month (see the cache steps).
+# The runs and lifts and the stops of public transport are refreshed once a week, the
+# cycling, mountain bike and hiking routes and the hiking trails once a month (see the
+# cache steps).
 name: Build and publish
 
 on:
@@ -142,10 +143,38 @@ jobs:
           path: data/raw/swisstopo-wanderwege
           key: swisstopo-wanderwege-${{ steps.month.outputs.month }}
 
+      # The Federal Office of Transport's list of stops is 3 MB and comes out every week:
+      # downloaded once per ISO week, and the same way on if that fails.
+      - name: Public-transport stops from the cache
+        id: stops
+        uses: actions/cache/restore@v6
+        with:
+          path: data/raw/bav-haltestellen
+          key: bav-haltestellen-${{ steps.week.outputs.week }}
+          restore-keys: bav-haltestellen-
+
+      - name: Download the public-transport stops
+        id: fetch-stops
+        if: steps.stops.outputs.cache-hit != 'true'
+        run: |
+          if sh scripts/transit/fetch.sh; then
+            echo "fresh=true" >> "$GITHUB_OUTPUT"
+          else
+            test -s data/raw/bav-haltestellen/Betriebspunkt.csv
+            echo "::warning::The public-transport stops could not be downloaded: building from the file of an earlier week."
+          fi
+
+      - name: Keep this week's public-transport stops
+        if: steps.fetch-stops.outputs.fresh == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: data/raw/bav-haltestellen
+          key: bav-haltestellen-${{ steps.week.outputs.week }}
+
       # Stops here, leaving yesterday's page up, if a download or a query fails or the
       # result looks broken (scripts/ski/check.sql, scripts/routes/check.sql,
-      # scripts/hiking/trails-check.sql). The routes' build installs DuckPGQ from the
-      # community extensions.
+      # scripts/hiking/trails-check.sql, scripts/transit/build.sql). The routes' build
+      # installs DuckPGQ from the community extensions.
       - name: Build the data
         run: npm run build
 

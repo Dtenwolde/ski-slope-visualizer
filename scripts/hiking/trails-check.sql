@@ -34,6 +34,8 @@ FROM (VALUES
   -- a category that the page has no name and no colour for stops the build
   ('trails of a category that is known',  (SELECT count(*) FROM trail_way WHERE category IN (1, 2, 3)), (SELECT count(*) FROM trail_way)),
   ('edges',                               (SELECT count(*) FROM built('links')), 100000),
+  -- a hike keeps to the categories its hiker accepts by what the list of edges says of each
+  ('edges of a category that is known',   (SELECT count(*) FROM built('links') l JOIN trail_edge e USING (id) WHERE l.category = e.category AND l.category IN (1, 2, 3)), (SELECT count(*) FROM trail_edge)),
   -- counted with FILTER: DuckDB 2.0.1 loses rows to a WHERE on a function of a stored column of type GEOMETRY('EPSG:2056')
   ('edges that are one line',             (SELECT count(*) FILTER (ST_GeometryType(geom) = 'LINESTRING') FROM trail_edge), (SELECT count(*) FROM trail_edge)),
   ('edges read back as one line',         (SELECT count(*) FILTER (ST_GeometryType(geometry) = 'LINESTRING' AND NOT ST_IsEmpty(geometry)) FROM read_back), (SELECT count(*) FROM trail_edge)),

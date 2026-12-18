@@ -7,6 +7,7 @@ import { showView } from '../../core/panel.js';
 import { initial, cameraGiven } from '../../core/url.js';
 import { download } from '../../core/gpx.js';
 import { stopList } from '../../core/stops.js';
+import { savedTrips } from '../../core/saved.js';
 import { wayProfile, wayGpx } from '../../core/way.js';
 import { state, sync } from './state.js';
 import { late } from './tables.js';
@@ -71,6 +72,14 @@ const skiing = (legs) => legs.some(isRun)
   ? `${metres(length(legs, isRun))} and ${fmt(skiedDown(legs))} m down on skis, ` : 'no skiing, ';
 
 let routed = null;        // the route on the map, { stops, parts }, for the GPX file
+let saved = null;         // the trips kept on this device, and the button that keeps this one (core/saved.js)
+/** What a route kept on this device is called, and what is said of it. */
+function describeRoute() {
+  if (!routed) return null;
+  const { stops, parts } = routed;
+  const legs = parts.filter((part) => part.found).flatMap((part) => part.legs);
+  return { name: `${stops[0].label} to ${stops.at(-1).label}`, about: `${metres(length(legs))}, about ${spell(seconds(legs))}`, kind: 'ski' };
+}
 /** The route that is shown, if there is one: { stops, parts }. */
 export const shownRoute = () => routed;
 
@@ -117,6 +126,7 @@ export async function updateRoute({ fit = false } = {}) {
   drawRouteProfile([]);
   $('route-danger').hidden = true;
   routed = null;
+  saved?.draw();
   $('route-note').hidden = true;
   $('route-gpx').hidden = true;
   hover();
@@ -155,6 +165,7 @@ export async function updateRoute({ fit = false } = {}) {
     const warned = await drawRouteDanger(parts);
     for (const leg of found.flatMap((part) => part.legs)) leg.danger = warned.get(leg.feature_id);
     if (found.length) routed = { stops: [...stops], parts };
+    saved?.draw();
     $('route-note').hidden = $('route-gpx').hidden = !found.length;
 
     // Each part is as easy as it can be: one hard part does not make the others harder.
@@ -237,4 +248,5 @@ export function wireRoute() {
   $('tier').addEventListener('change', (event) => { state.tier = Number(event.target.value); updateRoute(); });
   $('route-gpx').addEventListener('click', downloadGpx);
   list.wire();
+  saved = savedTrips({ describe: describeRoute });
 }
