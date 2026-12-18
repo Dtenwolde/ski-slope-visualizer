@@ -19,8 +19,10 @@ signposted hiking trail of the country.
   drop and elevation profile. Itineraries carry what the avalanche bulletin says for
   where they lie.
 - **Routes**: from lift to lift through as many stops as you like, on the runs you accept
-  (blue only, up to red, up to black, itineraries too). A route comes with its time,
-  metres of descent, an elevation profile and a GPX file; it can start from where you are.
+  (blue only, up to red, up to black, itineraries too). A stop is dragged to another
+  place on the map by its pin, and to another place in the order by its grip in the
+  list. A route comes with its time, metres of descent, an elevation profile and a GPX
+  file; it can start from where you are.
 - **Cycling and mountain biking**: the national, regional and local routes in a sortable
   list. A route comes with its stages in both directions, its climb, the surfaces
   along the way, an elevation profile, the weather at its start and at its highest

@@ -136,6 +136,26 @@ try {
   expect(route.stops.length === 2 && route.steps >= 1 && route.pins === 2 && !route.picking, 'two taps make a route');
   await shot(page, 'phone-4-route');
 
+  // ---- the two stops the other way round: a finger drags the first below the second
+  await page.locator('#stops').scrollIntoViewIfNeeded();
+  const grips = await page.locator('#stops .grip').evaluateAll((all) => all.map((grip) => { const box = grip.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2, width: box.width, height: box.height }; }));
+  const scrolled = () => page.evaluate(() => document.querySelector('.view:not([hidden])').scrollTop + document.scrollingElement.scrollTop);
+  const scrolledBefore = await scrolled();
+  const finger = await page.context().newCDPSession(page);
+  const touch = (type, y) => finger.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: grips[0].x, y }] });
+  await touch('touchStart', grips[0].y);
+  for (let i = 1; i <= 8; i++) {
+    await touch('touchMove', grips[0].y + (grips[1].y + 6 - grips[0].y) * i / 8);
+    await page.waitForTimeout(30);
+  }
+  await touch('touchEnd');
+  await page.waitForTimeout(3000);
+  const turned = await page.evaluate(() => ({ stops: skiApp.state.stops.map((s) => s.label), result: document.getElementById('route-result').textContent }));
+  print('Stops the other way round, by a finger', { grips, ...turned, panelScrolledBy: (await scrolled()) - scrolledBefore });
+  expect(grips.length === 2 && grips.every((grip) => grip.width >= 34 && grip.height >= 34), 'each stop has a grip big enough for a finger');
+  expect(turned.stops.join('|') === [...route.stops].reverse().join('|') && turned.result !== route.result && (await scrolled()) === scrolledBefore,
+    'a finger on the grip drags the stop to another place in the order, and the panel does not scroll meanwhile');
+
   // ---- the bar between the map and the panel
   const bar = await page.locator('#handle').boundingBox();
   await page.mouse.move(bar.x + bar.width / 2, bar.y + bar.height / 2);

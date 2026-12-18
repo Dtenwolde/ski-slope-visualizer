@@ -16,7 +16,7 @@ import { colourings } from './colourings.js';
 import { wireNetwork, refresh, setColouring, setShow, shows } from './network.js';
 import { wireRoutes, drawRoutes, showRoute, closeRoute, pickStage, setWay, cardGpx } from './routes-view.js';
 import { wirePlan, setPicking, startGraph, restorePlan, updatePlan, shownPlan,
-  addStop, placeStop, removeStop, clearPlan, startFromHere, gpx } from './plan.js';
+  addStop, placeStop, removeStop, moveStop, clearPlan, startFromHere, gpx } from './plan.js';
 import { examples } from './examples.js';
 import { find } from './search.js';
 import { pointer } from './pointer.js';
@@ -141,6 +141,6 @@ export function routesMode(values) {
     pointer,
     arrived,
     api: { state, showRoute, closeRoute, pickStage, setWay, cardGpx, setColouring, setShow,
-      addStop, placeStop, removeStop, updatePlan, clearPlan, startFromHere, gpx, shownPlan },
+      addStop, placeStop, removeStop, moveStop, updatePlan, clearPlan, startFromHere, gpx, shownPlan },
   };
 }

@@ -61,7 +61,7 @@ const list = stopList({
   picking(on) { state.picking = on; },
   changed: (options) => updatePlan(options),
 });
-export const setPicking = list.setPicking, addStop = list.add, placeStop = list.place, startFromHere = list.fromHere, removeStop = list.remove, clearPlan = list.clear;
+export const setPicking = list.setPicking, addStop = list.add, placeStop = list.place, startFromHere = list.fromHere, removeStop = list.remove, moveStop = list.move, clearPlan = list.clear;
 
 const rise = (leg) => [leg.up_m >= 10 ? `${fmt(leg.up_m)} m up` : null, leg.down_m >= 10 ? `${fmt(leg.down_m)} m down` : null].filter(Boolean).join(', ');
 /** What a leg is called: the route it follows, or what it is carried by; on no route, how it is signposted where that is known. */

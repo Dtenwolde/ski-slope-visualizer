@@ -1,6 +1,7 @@
 // The stops of a way across the map: their list in the panel, a pin for each on the map,
-// and the button that makes the next click on the map a stop. Finding the way through
-// them is the mode's business.
+// and the button that makes the next click on the map a stop. A stop is dragged to
+// another place on the map by its pin, and to another place in the order by its grip in
+// the list. Finding the way through them is the mode's business.
 import { $, h } from './util.js';
 import { map, pin, CLICK } from './map.js';
 import { showView } from './panel.js';
@@ -49,8 +50,8 @@ export function stopList({ view, stops, max = 8, nearest, far, farFromHere, pick
   function draw() {
     const count = stops.length;
     $('stops').replaceChildren(...stops.map((stop, i) => h('li', {},
-      h('b', {}, letter(i)), h('span', {}, stop.label),
-      h('button', { type: 'button', title: 'Take this stop out', 'aria-label': `Take stop ${letter(i)} out`, onclick: () => remove(i) }, '×'))));
+      count > 1 ? grip(i, stop) : null, h('b', {}, letter(i)), h('span', {}, stop.label),
+      h('button', { type: 'button', class: 'out', title: 'Take this stop out', 'aria-label': `Take stop ${letter(i)} out`, onclick: () => remove(i) }, '×'))));
     stops.forEach((stop, i) => {
       pins[i] ??= pin(letter(i), (lon, lat) => place(i, lon, lat));
       pins[i].show(stop.lon, stop.lat);
@@ -106,6 +107,63 @@ export function stopList({ view, stops, max = 8, nearest, far, farFromHere, pick
     return changed({});
   }
 
+  /** Puts stop `from` at place `to` in the order, and has the way found again. */
+  function move(from, to) {
+    if (to === from || to < 0 || to >= stops.length) return Promise.resolve();
+    stops.splice(to, 0, ...stops.splice(from, 1));
+    draw();
+    return changed({});
+  }
+
+  /**
+   * What a stop is moved up and down the list by: dragged, with the mouse or a finger, or
+   * with the arrow keys. While it is dragged the rows only shift on the screen: the order
+   * changes, and the way is found again, when it is let go.
+   */
+  function grip(from, stop) {
+    const handle = h('button', { type: 'button', class: 'grip', title: 'Drag to change the order',
+      'aria-label': `Move stop ${letter(from)}, ${stop.label}, up or down: drag it, or press the up or down arrow` });
+    handle.addEventListener('keydown', (event) => {
+      const to = from + ({ ArrowUp: -1, ArrowDown: 1 }[event.key] ?? 0);
+      if (to === from || to < 0 || to >= stops.length) return;
+      event.preventDefault();
+      move(from, to);
+      $('stops').children[to].querySelector('.grip').focus();     // the keys keep hold of the stop they moved
+    });
+    handle.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      const rows = [...$('stops').children], row = rows[from];
+      const boxes = rows.map((each) => each.getBoundingClientRect());
+      const middle = (i) => boxes[i].top + boxes[i].height / 2;
+      const room = boxes[from].height + (boxes[1].top - boxes[0].bottom);      // a row and the gap beside it
+      let to = from;
+      const over = new AbortController();                    // takes this drag's listeners off the grip
+      event.preventDefault();                                // no text is selected on the way
+      handle.setPointerCapture(event.pointerId);
+      row.classList.add('moving');
+      const shift = ({ clientY }) => {
+        const by = Math.max(boxes[0].top - boxes[from].top, Math.min(clientY - event.clientY, boxes.at(-1).bottom - boxes[from].bottom));
+        // it takes the place of every row whose middle its own edge has passed
+        to = from + rows.filter((each, i) => i > from && boxes[from].bottom + by > middle(i)).length
+                  - rows.filter((each, i) => i < from && boxes[from].top + by < middle(i)).length;
+        rows.forEach((each, i) => {
+          const aside = i > from && i <= to ? -room : i < from && i >= to ? room : 0;
+          each.style.transform = i === from ? `translateY(${by}px)` : aside ? `translateY(${aside}px)` : '';
+        });
+      };
+      const done = (dropped) => {
+        over.abort();
+        row.classList.remove('moving');
+        for (const each of rows) each.style.transform = '';
+        if (dropped) move(from, to);
+      };
+      handle.addEventListener('pointermove', shift, { signal: over.signal });
+      handle.addEventListener('pointerup', () => done(true), { signal: over.signal });
+      handle.addEventListener('pointercancel', () => done(false), { signal: over.signal });
+    });
+    return handle;
+  }
+
   function clear() {
     stops.length = 0;
     draw();
@@ -131,5 +189,5 @@ export function stopList({ view, stops, max = 8, nearest, far, farFromHere, pick
     drawAdd();
   }
 
-  return { wire, draw, setPicking, place, add, fromHere, remove, clear, restore };
+  return { wire, draw, setPicking, place, add, fromHere, remove, move, clear, restore };
 }

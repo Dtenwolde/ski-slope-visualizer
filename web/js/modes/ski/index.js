@@ -17,7 +17,7 @@ import { wireRuns, drawLifts, refresh, applyWhere, setColouring, setSun } from '
 import { wireRunCard, showRun, showRunById, closeRun, drawRunDanger } from './run-card.js';
 import { wireAreas, drawAreas, drawSnowCircles, selectArea, closeArea } from './areas.js';
 import { wireRoute, setPicking, startGraph, restoreRoute, updateRoute, shownRoute,
-  addStop, placeStop, removeStop, clearRoute, startFromHere, gpx } from './route-view.js';
+  addStop, placeStop, removeStop, moveStop, clearRoute, startFromHere, gpx } from './route-view.js';
 import { EXAMPLES } from './examples.js';
 import { find } from './search.js';
 import { pointer } from './pointer.js';
@@ -157,5 +157,5 @@ export default {
   pointer,
   arrived,
   api: { state, markDanger, showRun, showRunById, closeRun, selectArea, closeArea, setColouring, setSun, applyWhere,
-    addStop, placeStop, removeStop, updateRoute, clearRoute, startFromHere, gpx },
+    addStop, placeStop, removeStop, moveStop, updateRoute, clearRoute, startFromHere, gpx },
 };

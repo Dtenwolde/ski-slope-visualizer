@@ -146,6 +146,12 @@ summary { cursor: pointer; }
 #stops li span { flex: 1; min-width: 0; }
 #stops li button { border: 0; background: none; padding: 0 6px; font-size: 16px; line-height: 1; color: var(--text-secondary); }
 #stops li button:hover { color: var(--text-primary); }
+/* What a stop is dragged up and down the list by: six dots. A finger on it moves the stop, not the panel. */
+#stops .grip { align-self: stretch; padding: 0 2px; margin-left: -4px; cursor: grab; touch-action: none; }
+#stops .grip::before { content: ""; display: block; width: 8px; height: 14px; margin: auto; background: radial-gradient(circle, currentColor 1.1px, transparent 1.5px) 0 0 / 4px 4.67px; }
+#stops li { transition: transform .12s; }
+#stops li.moving { position: relative; z-index: 1; transition: none; background: var(--surface-1); box-shadow: 0 2px 8px rgb(0 0 0 / .2); }
+#stops li.moving .grip { cursor: grabbing; }
 #add-stop, #from-here { width: 100%; margin-top: 4px; }
 #from-here { padding: 5px 8px; background: var(--surface-1); }
 .end { display: flex; gap: 8px; align-items: center; text-align: left; white-space: normal; padding: 5px 8px; background: var(--surface-1); }

@@ -497,7 +497,15 @@ try {
       const seen = { stops: skiApp.state.stops.length, result: document.getElementById('route-result').textContent,
         parts: [...document.querySelectorAll('#route-steps .part > summary b, #route-steps div.part b')].map((b) => b.textContent), gpx: skiApp.gpx(),
         spans: [...document.querySelectorAll('#route-chart .spans text')].map((text) => text.textContent).join(' ') };
-      await skiApp.removeStop(2);
+      // the third place in the middle instead (dragging and the arrow keys: tests/walk/smoke.mjs)
+      const labels = () => skiApp.state.stops.map((stop) => stop.label);
+      seen.order = labels();
+      seen.grips = document.querySelectorAll('#stops .grip').length;
+      await skiApp.moveStop(2, 1);
+      seen.moved = { order: labels(), result: document.getElementById('route-result').textContent,
+        parts: [...document.querySelectorAll('#route-steps .part > summary b, #route-steps div.part b')].map((b) => b.textContent),
+        inAddress: decodeURIComponent(/stops=([^&]*)/.exec(location.hash)?.[1] ?? '').split(';').length };
+      await skiApp.removeStop(1);
       seen.afterwards = { stops: skiApp.state.stops.length, result: document.getElementById('route-result').textContent };
       return seen;
     }, viaAt);
@@ -522,6 +530,9 @@ try {
     expect(/^mode=\w+&tab=plan&stops=[\d.]+%2C[\d.]+%3B[\d.]+%2C[\d.]+$/.test(ride.address) && /DuckPGQ ANY SHORTEST/.test(ride.fact), 'the stops are in the address, and the console says how the ride was found');
     expect(three.stops === 3 && three.parts.length === 2 && /in all/.test(three.result) && three.gpx.tracks === 2 && three.gpx.waypoints === 3, 'a third stop makes a ride of two parts');
     expect(three.spans === 'A–B B–C', 'which the chart tells apart, each under the letters of its ends');
+    expect(three.grips === 3 && three.moved.order.join('|') === [three.order[0], three.order[2], three.order[1]].join('|') && three.moved.inAddress === 3
+      && three.moved.parts.join('|') === `${three.order[0]} to ${three.order[2]}|${three.order[2]} to ${three.order[1]}` && three.moved.result !== three.result,
+      'the third stop can be put between the two others, and the ride is found again through it');
     expect(three.afterwards.stops === 2 && three.afterwards.result === ride.result, 'and taking it out brings the first ride back');
 
     // ---- a hike over an alpine trail says what such a trail asks of whoever goes there

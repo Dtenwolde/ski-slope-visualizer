@@ -298,8 +298,43 @@ try {
   await page.hover('#search');
   const address = await page.evaluate(() => location.href);
 
+  // ---- the stops in another order: the top station dragged to the start, and put back with the keys
+  const order = () => page.evaluate(() => {
+    const a = [...document.querySelectorAll('.pin')].find((pin) => pin.textContent === 'A').getBoundingClientRect();
+    return { listed: [...document.querySelectorAll('#stops li')].map((li) => `${li.querySelector('b').textContent} ${li.querySelector('span').textContent}`),
+      parts: [...document.querySelectorAll('#route-steps .part b')].map((b) => b.textContent), result: document.getElementById('route-result').textContent,
+      inAddress: decodeURIComponent(/stops=([^&]*)/.exec(location.hash)?.[1] ?? '').split(';'), pinA: [Math.round(a.x), Math.round(a.y)],
+      grips: document.querySelectorAll('#stops .grip').length, held: document.activeElement?.className ?? null };
+  });
+  await page.locator('#stops').scrollIntoViewIfNeeded();      // the steps of the route had pushed the stops out of sight
+  const inOrder = await order();
+  const grip = await page.locator('#stops .grip').nth(1).boundingBox(), firstRow = await page.locator('#stops li').nth(0).boundingBox();
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + grip.width / 2, firstRow.y + 2, { steps: 6 });
+  await page.waitForTimeout(200);
+  const lifted = await page.evaluate(() => [...document.querySelectorAll('#stops li')].map((li) => (li.classList.contains('moving') ? 'held' : li.style.transform ? 'aside' : 'still')).join());
+  await shot(page, '8b-stop-dragged');
+  await page.mouse.up();
+  await page.waitForTimeout(2500);
+  const reordered = await order();
+  await page.locator('#stops .grip').nth(0).focus();
+  await page.keyboard.press('ArrowDown');
+  await page.waitForTimeout(2500);
+  const putBack = await order();
+  await page.hover('#search');
+  print('Stops in another order', { inOrder, lifted, reordered, putBack });
+  const [village, glacier] = route.stops;
+  expect(inOrder.grips === 3 && lifted === 'aside,held,still', 'a stop is dragged by its grip, and the row above makes room');
+  expect(reordered.listed.join('|') === `A ${glacier}|B ${village}|C ${village}` && reordered.parts[0] === `${glacier} to ${village}`
+    && reordered.result !== inOrder.result, 'let go, it is the start, and the route is found again');
+  expect(reordered.inAddress.join(';') === [inOrder.inAddress[1], inOrder.inAddress[0], inOrder.inAddress[2]].join(';')
+    && reordered.pinA.join() !== inOrder.pinA.join(), 'the address and the pins on the map follow');
+  expect(putBack.listed.join('|') === inOrder.listed.join('|') && putBack.result === inOrder.result && putBack.inAddress.join(';') === inOrder.inAddress.join(';')
+    && putBack.held === 'grip', 'the arrow keys move a stop too, and keep hold of it');
+
   // ---- taking the middle stop out leaves no way: lifts only go up
-  await page.locator('#stops li button').nth(1).click();
+  await page.locator('#stops li .out').nth(1).click();
   await page.waitForTimeout(1500);
   print('Middle stop taken out', { listed: await rows(page, '#stops li span'), result: await text(page, '#route-result') });
   expect((await page.locator('#stops li').count()) === 2, 'a stop can be taken out');

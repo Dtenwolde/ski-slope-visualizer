@@ -38,7 +38,7 @@ const list = stopList({
   },
   changed: (options) => updateRoute(options),
 });
-export const setPicking = list.setPicking, addStop = list.add, placeStop = list.place, startFromHere = list.fromHere, removeStop = list.remove, clearRoute = list.clear;
+export const setPicking = list.setPicking, addStop = list.add, placeStop = list.place, startFromHere = list.fromHere, removeStop = list.remove, moveStop = list.move, clearRoute = list.clear;
 
 const liftKind = (leg) => (leg.lift_type ?? 'lift').replaceAll('_', ' ');
 const liftName = (leg) => leg.name ?? (leg.lift_type === 'railway' ? 'Train' : 'Lift');
@@ -176,7 +176,7 @@ export async function updateRoute({ fit = false } = {}) {
     result.textContent = [
       several ? null : remark(parts[0]),
       several && missing ? `${count(missing, 'no way')}.` : null,
-      several && harder ? `${count(harder, `no way on ${tier.label}`)} and takes harder runs.` : null,
+      several && harder ? `${count(harder, `no way on ${tier.label}`)} and ${harder === 1 ? 'takes' : 'take'} harder runs.` : null,
       found.length
         ? `${metres(length(all))}${several ? ' in all' : ''}, about ${spell(seconds(all))}: ${skiing(all)}${counted(all.filter(isLift).length, 'lift')}.`
         : null].filter(Boolean).join(' ');
