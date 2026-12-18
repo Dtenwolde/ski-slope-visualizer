@@ -61,12 +61,6 @@ export const late = {
   stages: later('the stages', async () => {
     await read('stages', (from) => `CREATE TABLE stage AS FROM ${from}`);
     await read('stage_edges', (from) => `CREATE TABLE stage_edge AS FROM ${from}`);
-    // A route as one shape, for the SQL console: the edges of its way out.
-    await sql(`
-      CREATE VIEW route_shape AS
-      SELECT s.route_id AS id, ST_Collect(list(DISTINCT e.geometry)) AS geometry
-      FROM stage s JOIN stage_edge se ON se.stage_id = s.id JOIN edge e ON e.id = se.edge_id
-      WHERE s.variant <> 'back' GROUP BY s.route_id`);
   }),
   // The file carries no shape for a piece, only where it begins and ends in millionths of
   // its edge's line (scripts/routes/derive.sql); the shape is cut out of that line here.

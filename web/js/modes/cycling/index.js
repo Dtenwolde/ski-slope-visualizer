@@ -28,5 +28,4 @@ export default routesMode({
   caveat: '',
   creator: 'Swiss cycling routes',
   file: 'cycling',
-  town: 'Andermatt',
 });

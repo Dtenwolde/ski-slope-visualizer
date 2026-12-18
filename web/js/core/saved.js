@@ -6,7 +6,7 @@ import { $, h } from './util.js';
 import { parse, format } from './url.js';
 
 const KEY = 'ski-saved', MOST = 30;
-/** What of an address makes a trip. The rest is how the page happened to look: the camera, the basemap, a query in the console. */
+/** What of an address makes a trip. The rest is how the page happened to look: the camera, the basemap. */
 const KEYS = ['mode', 'tab', 'stops', 'tier'];
 
 /** The trip in an address's fragment, as an address of its own. */

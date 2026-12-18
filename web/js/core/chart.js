@@ -17,11 +17,12 @@ const SPAN_TONES = [0.3, 0.08];
  * spans:   [{ x0, x1, label }] stretches of the x axis that follow each other, told apart by a
  *          wash that is darker under every other one, a line where one ends and its label on top
  * height:  of the drawing, against a width of 388
+ * It is drawn as wide as its box, so that its words have the size the stylesheet gives them.
  */
 export function lineChart(box, { points, colour, wash = false, refs = [], xTicks = [], spans = [], read, aria, onPoint, height = 190 }) {
   box.replaceChildren();
   if (points.length < 2) return;
-  const W = 388, H = height, m = { top: spans.length ? 20 : 12, right: 14, bottom: 26, left: 58 };
+  const W = Math.max(260, Math.round(box.clientWidth) || 388), H = Math.round(height * W / 388), m = { top: spans.length ? 20 : 12, right: 14, bottom: 26, left: 58 };
   const plotW = W - m.left - m.right, plotH = H - m.top - m.bottom;
   const x0 = points[0].x, x1 = points.at(-1).x;
   const values = [...points.map((p) => p.y), ...refs.map((r) => r.y)];

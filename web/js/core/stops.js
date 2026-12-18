@@ -2,13 +2,13 @@
 // and the button that makes the next click on the map a stop. A stop is dragged to
 // another place on the map by its pin, and to another place in the order by its grip in
 // the list. Finding the way through them is the mode's business. A way whose last stop is
-// its first is a round trip: that stop has no pin of its own, and goes where the start goes.
+// its first is a round trip (core/round.js): that stop is listed as the way back to the
+// start, with no letter and no pin of its own, and goes where the start goes.
 import { $, h } from './util.js';
 import { map, pin, CLICK } from './map.js';
 import { showView } from './panel.js';
 import { firstLine } from './status.js';
-
-const letter = (i) => String.fromCharCode(65 + i);
+import { letter, isRound, places, withStop, withoutStop, withMoved } from './round.js';
 
 /**
  * The mode's view has, by these ids: ol#stops, button#add-stop.end holding a <b> and a
@@ -18,12 +18,13 @@ const letter = (i) => String.fromCharCode(65 + i);
  * stops        the list itself, kept by the mode: [{ id, label, lon, lat }]
  * max          how many stops a way may have
  * nearest      async (lon, lat) => such a stop, or null if nothing lies near enough
+ * called       (stops) => what each of them is called in the list; their labels, unless given
  * far          what to say then;  farFromHere  the same, when the point is where the device is.
  *              Either may be a function that gives the words, for a mode that knows them only later.
  * picking      (on) => void: the map starts or stops taking clicks for stops
  * changed      async ({ fit }) => void: the stops have changed, find the way again
  */
-export function stopList({ view, stops, max = 8, nearest, far, farFromHere, picking = () => {}, changed }) {
+export function stopList({ view, stops, max = 8, nearest, called = (list) => list.map((stop) => stop.label), far, farFromHere, picking = () => {}, changed }) {
   const pins = [];
   let on = false;
 
@@ -31,7 +32,7 @@ export function stopList({ view, stops, max = 8, nearest, far, farFromHere, pick
   function drawAdd() {
     const count = stops.length;
     const button = $('add-stop');
-    button.firstElementChild.textContent = letter(count);
+    button.firstElementChild.textContent = letter(places(stops));
     button.lastElementChild.textContent = on
       ? `${CLICK} the map to set ${['the start', 'the end'][count] ?? 'the next stop'}`
       : ['Add a start', 'Add an end'][count] ?? 'Add another stop';
@@ -48,25 +49,35 @@ export function stopList({ view, stops, max = 8, nearest, far, farFromHere, pick
     await picking(on);
   }
 
-  /** Whether the way comes back to where it starts. */
-  const round = () => stops.length > 2 && stops[0].id === stops.at(-1).id;
+  /** Puts these stops in the place of all there were. */
+  const put = (list) => stops.splice(0, stops.length, ...list);
 
   function draw() {
-    const count = stops.length;
-    $('stops').replaceChildren(...stops.map((stop, i) => h('li', {},
-      count > 1 ? grip(i, stop) : null, h('b', {}, letter(i)), h('span', {}, stop.label),
-      h('button', { type: 'button', class: 'out', title: 'Take this stop out', 'aria-label': `Take stop ${letter(i)} out`, onclick: () => remove(i) }, '×'))));
+    const count = stops.length, lettered = places(stops), names = called(stops);
+    const out = (i, title, say) => h('button', { type: 'button', class: 'out', title, 'aria-label': say, onclick: () => remove(i) }, '×');
+    $('stops').replaceChildren(
+      ...stops.slice(0, lettered).map((stop, i) => h('li', {},
+        lettered > 1 ? grip(i, names[i]) : null, h('b', {}, letter(i)), h('span', {}, names[i]),
+        out(i, 'Take this stop out', `Take stop ${letter(i)} out`))),
+      // the way back of a round trip: no stop of its own; taken out, the way is one way only
+      // (in the grip's place it has one that is not there, which keeps it in line with the rows above)
+      ...(isRound(stops) ? [h('li', { class: 'back' },
+        h('button', { type: 'button', class: 'grip', disabled: true, 'aria-hidden': 'true' }), h('b', {}, letter(0)), h('span', {}, 'Back to the start'),
+        out(count - 1, 'One way only: do not come back to the start', 'Take the way back to the start out'))] : []));
     stops.forEach((stop, i) => {
       pins[i] ??= pin(letter(i), (lon, lat) => place(i, lon, lat));
-      if (round() && i === count - 1) pins[i].hide(); else pins[i].show(stop.lon, stop.lat);
+      if (i < lettered) pins[i].show(stop.lon, stop.lat); else pins[i].hide();
     });
     pins.slice(count).forEach((marker) => marker.hide());
     drawAdd();
     $('route-clear').hidden = count === 0;
-    if (count) $(`tab-${view}`).dataset.count = count; else delete $(`tab-${view}`).dataset.count;
+    if (count) $(`tab-${view}`).dataset.count = lettered; else delete $(`tab-${view}`).dataset.count;
   }
 
-  /** Puts stop `index` at the place nearest to a point. An index one past the last stop adds one. */
+  /**
+   * Puts stop `index` at the place nearest to a point. An index one past the last stop adds
+   * one: at the end of the way, or in a round trip before the way back.
+   */
   async function place(index, lon, lat, { fit = false, far: tooFar = far } = {}) {
     showView(view);
     let stop;
@@ -81,8 +92,7 @@ export function stopList({ view, stops, max = 8, nearest, far, farFromHere, pick
       draw();                              // a dragged pin goes back to where it was
       return;
     }
-    if (round() && index === 0) stops[stops.length - 1] = stop;       // a round trip stays one
-    stops[index] = stop;
+    put(withStop(stops, index, stop));
     draw();
     await setPicking(on && stops.length === 1);     // after the start, the next click is the end
     await changed({ fit });
@@ -106,8 +116,9 @@ export function stopList({ view, stops, max = 8, nearest, far, farFromHere, pick
     }, { enableHighAccuracy: true, timeout: 15_000, maximumAge: 10_000 });
   }
 
+  /** Takes stop `index` out. In a round trip the last one is the way back: without it the way is one way only. */
   function remove(index) {
-    stops.splice(index, 1);
+    put(withoutStop(stops, index));
     draw();
     return changed({});
   }
@@ -115,16 +126,17 @@ export function stopList({ view, stops, max = 8, nearest, far, farFromHere, pick
   /** Puts these stops in the place of all there were, and has the way found. */
   async function set(list, { fit = false } = {}) {
     showView(view);
-    stops.splice(0, stops.length, ...list.slice(0, max));
+    put(list.slice(0, max));
     draw();
     await setPicking(false);
     await changed({ fit });
   }
 
-  /** Puts stop `from` at place `to` in the order, and has the way found again. */
+  /** Puts stop `from` at place `to` in the order, and has the way found again. A round trip stays one. */
   function move(from, to) {
-    if (to === from || to < 0 || to >= stops.length) return Promise.resolve();
-    stops.splice(to, 0, ...stops.splice(from, 1));
+    const next = withMoved(stops, from, to);
+    if (next === stops) return Promise.resolve();
+    put(next);
     draw();
     return changed({});
   }
@@ -132,21 +144,22 @@ export function stopList({ view, stops, max = 8, nearest, far, farFromHere, pick
   /**
    * What a stop is moved up and down the list by: dragged, with the mouse or a finger, or
    * with the arrow keys. While it is dragged the rows only shift on the screen: the order
-   * changes, and the way is found again, when it is let go.
+   * changes, and the way is found again, when it is let go. The way back of a round trip
+   * is not a row to move, or to move another past.
    */
-  function grip(from, stop) {
+  function grip(from, name) {
     const handle = h('button', { type: 'button', class: 'grip', title: 'Drag to change the order',
-      'aria-label': `Move stop ${letter(from)}, ${stop.label}, up or down: drag it, or press the up or down arrow` });
+      'aria-label': `Move stop ${letter(from)}, ${name}, up or down: drag it, or press the up or down arrow` });
     handle.addEventListener('keydown', (event) => {
       const to = from + ({ ArrowUp: -1, ArrowDown: 1 }[event.key] ?? 0);
-      if (to === from || to < 0 || to >= stops.length) return;
+      if (to === from || to < 0 || to >= places(stops)) return;
       event.preventDefault();
       move(from, to);
       $('stops').children[to].querySelector('.grip').focus();     // the keys keep hold of the stop they moved
     });
     handle.addEventListener('pointerdown', (event) => {
       if (event.button !== 0) return;
-      const rows = [...$('stops').children], row = rows[from];
+      const rows = [...$('stops').children].slice(0, places(stops)), row = rows[from];
       const boxes = rows.map((each) => each.getBoundingClientRect());
       const middle = (i) => boxes[i].top + boxes[i].height / 2;
       const room = boxes[from].height + (boxes[1].top - boxes[0].bottom);      // a row and the gap beside it

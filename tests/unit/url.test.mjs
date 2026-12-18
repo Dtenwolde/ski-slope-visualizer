@@ -29,19 +29,19 @@ test('a name that is no mode opens the default one: so does an address from befo
 });
 
 test('until the mode has said what it shows, what the address was opened with stays', () => {
-  keep('sql', null);
+  keep('base', null);
   assert.equal(written.length, 0, 'nothing to say: nothing written');
-  keep('sql', 'SELECT 1');
-  assert.equal(written.at(-1), '#map=12/46.02/7.75/0/50&area=abc&where=downhill%20AND%20lit&mode=steepness&sql=SELECT%201');
+  keep('base', 'topo');
+  assert.equal(written.at(-1), '#map=12/46.02/7.75/0/50&area=abc&where=downhill%20AND%20lit&mode=steepness&base=topo');
   writeState({ tab: 'runs', colour: 'sun' });
-  assert.equal(written.at(-1), '#map=12/46.02/7.75/0/50&tab=runs&colour=sun&sql=SELECT%201');
+  assert.equal(written.at(-1), '#map=12/46.02/7.75/0/50&tab=runs&colour=sun&base=topo');
 });
 
 test('what the page keeps for itself stays when the mode writes again, and the mode is named when it is not the default', () => {
   writeState({ tab: null });
-  assert.equal(written.at(-1), '#map=12/46.02/7.75/0/50&sql=SELECT%201');
+  assert.equal(written.at(-1), '#map=12/46.02/7.75/0/50&base=topo');
   openedAs('other');
-  keep('sql', null);
+  keep('base', null);
   assert.equal(written.at(-1), '#map=12/46.02/7.75/0/50&mode=other');
   openedAs(null);
   writeState({});
@@ -49,7 +49,7 @@ test('what the page keeps for itself stays when the mode writes again, and the m
 });
 
 test('another mode opens on the same part of the map, with nothing else carried over', () => {
-  location.hash = '#map=9/46.5/8/10/30&area=abc&colour=sun&sql=x';
+  location.hash = '#map=9/46.5/8/10/30&area=abc&colour=sun&old=x';
   assert.equal(fragmentFor('other'), 'map=9/46.5/8/10/30&mode=other');
   assert.equal(fragmentFor(null), 'map=9/46.5/8/10/30');
 });
@@ -59,9 +59,9 @@ test('what the page keeps for every mode goes along to another one, and is writt
   keep('base', 'topo', { everyMode: true });
   assert.equal(written.at(-1), '#map=9/46.5/8/10/30&base=topo');
   assert.equal(fragmentFor('other'), 'map=9/46.5/8/10/30&mode=other&base=topo');
-  keep('sql', 'SELECT 2');
+  keep('note', 'for this mode only');
   assert.equal(fragmentFor(null), 'map=9/46.5/8/10/30&base=topo');
   keep('base', null, { everyMode: true });
   assert.equal(fragmentFor('other'), 'map=9/46.5/8/10/30&mode=other');
-  keep('sql', null);
+  keep('note', null);
 });

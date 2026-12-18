@@ -10,7 +10,7 @@ const BIKE = {
   id: 'x', title: 'X', routes: 'x routes', search: 'Search', source: '', credits: '', classes: ['national', 'regional', 'local'],
   technique: false, singleTrails: true, gradient: [3, 6, 9, 12], colouring: 'class', categories: null, tiers: null, loops: null, wider: null,
   trip: 'ride', moving: 'riding', speed: { flat_kmh: 18, climb_m_per_h: 600 },
-  timed: false, caveat: '', creator: 'X', file: 'x', town: 'Bern',
+  timed: false, caveat: '', creator: 'X', file: 'x',
 };
 const FOOT = { ...BIKE, classes: [...BIKE.classes, 'handicap'], trip: 'hike', moving: 'walking',
   speed: { flat_kmh: 4.75, climb_m_per_h: 600, descent_m_per_h: 1600 }, timed: true,
@@ -19,10 +19,10 @@ const FOOT = { ...BIKE, classes: [...BIKE.classes, 'handicap'], trip: 'hike', mo
     { key: 'alpine', upTo: 3, label: 'alpine trails too', adds: 'alpine trails' }] } };
 
 test('a mode that leaves something out does not start', () => {
-  const { town, speed, ...rest } = BIKE;
-  assert.throws(() => configure(rest), /has to say its speed, town\./);
-  assert.equal(configure({ ...rest, town, speed }), config);
-  assert.equal(config.town, 'Bern');
+  const { file, speed, ...rest } = BIKE;
+  assert.throws(() => configure(rest), /has to say its speed, file\./);
+  assert.equal(configure({ ...rest, file, speed }), config);
+  assert.equal(config.file, 'x');
 });
 
 test('every mode of signposted routes says all that the kit asks of it', async () => {

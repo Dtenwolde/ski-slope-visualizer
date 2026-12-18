@@ -12,10 +12,8 @@
 //                 layers    the checkboxes behind "Layers"
 //                 cards     what it lays over the map, such as a key to a layer (optional)
 //                 credits   the panel's last line: where the data comes from
-//                 tables    the tables it makes, for the SQL console's placeholder
 //   credits     for the map's ⓘ: what it fetches besides the shapes on the map
 //   winter      true where the national map is to be the winter edition, with ski routes (optional)
-//   examples    [{ label, text }] for the SQL console; text is SQL, or an async function that returns some
 //   mount()     the markup is in the page: wire it up. Nothing can be queried yet.
 //   read()      the engine is ready, the map perhaps not yet: read the tables the first
 //               picture is drawn from. The spatial extension is not loaded yet: plainSql()
@@ -23,7 +21,6 @@
 //               back what the address carries. What the picture itself takes is asked with
 //               plainSql() (core/db.js), so that it does not wait for the spatial extension
 //   rest()      everything that can wait until after the first picture
-//   everything()  resolves once every table is there: a query in the console may be about any
 //   sync()      writes what the page shows into the address (core/url.js)
 //   find(text)  for the search box, see core/search.js
 //   pointer     what on the map answers to the pointer, see core/pointer.js

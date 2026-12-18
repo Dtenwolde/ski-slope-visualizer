@@ -18,7 +18,6 @@ import { wireRunCard, showRun, showRunById, closeRun, drawRunDanger } from './ru
 import { wireAreas, drawAreas, drawSnowCircles, selectArea, closeArea } from './areas.js';
 import { wireRoute, setPicking, startGraph, restoreRoute, updateRoute, shownRoute,
   addStop, placeStop, removeStop, moveStop, clearRoute, startFromHere, gpx } from './route-view.js';
-import { EXAMPLES } from './examples.js';
 import { find } from './search.js';
 import { pointer } from './pointer.js';
 import { VIEWS, LAYERS, CARDS, CREDITS } from './panel.js';
@@ -139,19 +138,16 @@ export default {
     layers: LAYERS,
     cards: CARDS,
     credits: CREDITS,
-    tables: 'Tables: runs, lifts, ski_areas, run_profile, run_segments, node, hop, area_weather, avalanche, snow_station; property graph: ski.',
   },
   credits: [
     '<a href="https://open-meteo.com/" title="Forecast">Open-Meteo</a> (CC BY 4.0)',
     '<a href="https://www.slf.ch" title="Avalanche bulletin and measured snow depths: WSL Institute for Snow and Avalanche Research SLF">SLF</a> (CC BY 4.0)',
   ],
   winter: true,
-  examples: EXAMPLES,
   mount,
   read,
   first,
   rest,
-  everything: () => late.everything.need(),
   sync,
   find,
   pointer,

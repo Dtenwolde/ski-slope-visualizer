@@ -1,10 +1,12 @@
 // The map: basemap, terrain, and the layers every mode shares. A mode adds its own
 // sources and layers on top of these (addSource, addLayer).
+import { onScreen, roomFor } from './camera.js';
+
 const css = getComputedStyle(document.querySelector('.viz-root'));
 /** A colour the stylesheet names: cssVar('--accent'). */
 export const cssVar = (name) => css.getPropertyValue(name).trim();
 export const ACCENT = cssVar('--accent');
-const QUERY = '#c2185b';   // what the SQL console draws
+const PICTURE_ENDS = 'picture-ends';   // a layer that draws nothing: see addBaseLayers
 
 export const SWITZERLAND = [[5.9, 45.8], [10.55, 47.85]];
 export const NARROW = matchMedia('(max-width: 860px) and (orientation: portrait), (max-height: 500px)');   // the small-screen layouts (see style.css)
@@ -85,7 +87,7 @@ function keepToTheGround() {
   });
 }
 
-/** The terrain, and the layers every mode shares: what the SQL console draws and what the panel points at. */
+/** The terrain, and the layers every mode shares: what the panel points at. */
 export function addBaseLayers() {
   map.addSource('dem', {
     type: 'raster-dem',
@@ -95,16 +97,12 @@ export function addBaseLayers() {
   });
   map.setTerrain({ source: 'dem', exaggeration: 1.3 });
   keepToTheGround();
-  addSource('query');
   addSource('hover');
   const add = (layer) => map.addLayer(layer, labels());
 
-  add({ id: 'query-fill', type: 'fill', source: 'query', filter: ['==', ['geometry-type'], 'Polygon'],
-        paint: { 'fill-color': QUERY, 'fill-opacity': 0.14 } });
-  add({ id: 'query-line', type: 'line', source: 'query', filter: ['!=', ['geometry-type'], 'Point'], layout: ROUND,
-        paint: { 'line-color': QUERY, 'line-width': width(1.6, 5) } });
-  add({ id: 'query-point', type: 'circle', source: 'query', filter: ['==', ['geometry-type'], 'Point'],
-        paint: { 'circle-color': QUERY, 'circle-radius': 5, 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 2 } });
+  // Draws nothing. It marks where a mode's own picture ends and its markers begin, so that a
+  // layer of the picture that is added late still goes under the markers.
+  add({ id: PICTURE_ENDS, type: 'line', source: 'hover', layout: { visibility: 'none' } });
   // What the panel points at: a stretch of a line, a place, a point along a line.
   add({ id: 'hover-leg', type: 'line', source: 'hover', filter: ['==', ['geometry-type'], 'LineString'], layout: ROUND,
         paint: { 'line-color': ACCENT, 'line-width': width(4, 13) } });
@@ -121,7 +119,7 @@ export function addSource(id, options = {}) {
 
 // Where a mode's layer goes among the shared ones, from the ground up.
 const SLOTS = {
-  below: () => 'query-fill',     // under what the SQL console draws: the mode's own picture
+  below: () => PICTURE_ENDS,     // the mode's own picture
   above: () => 'hover-leg',      // over it, under what the panel points at: markers
   top: labels,                   // over everything but the place names: what catches the pointer
 };
@@ -136,10 +134,43 @@ export function setVisible(layers, visible) {
   for (const id of [].concat(layers)) map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
 }
 
-/** Moves the camera to a box, with room around it: less room on a small map, where fixed margins would not fit. */
-export function fitTo(box, { padding, ...options }) {
+const PIN_REACH = 20;      // how far a stop's pin reaches around its place, with a little air: the pin is 32 px across on a phone
+
+/**
+ * The room a fit of `box` has to leave at each side of the map for the points of `keep` to
+ * lie clear of what is over the map, its buttons and cards, and of its edges. It is worked
+ * out before the map moves (core/camera.js), with the land's height where the map knows it:
+ * on a small map the camera is close to the ground, and a stop up a slope lies further out
+ * on the screen than a flat map would have it.
+ */
+function clearOf(box, keep, room, options) {
+  const container = map.getContainer(), frame = container.getBoundingClientRect();
+  const size = [container.clientWidth, container.clientHeight];
+  const things = [...container.querySelectorAll('.maplibregl-ctrl, .map-card')].map((thing) => thing.getBoundingClientRect())
+    .filter((at) => at.width && at.height).map((at) => [at.left - frame.left, at.top - frame.top, at.right - frame.left, at.bottom - frame.top]);
+  for (let turn = 0; turn < 6; turn++) {
+    const camera = map.cameraForBounds(box, { padding: room, maxZoom: options.maxZoom });
+    if (!camera) break;                                  // no room is left for the box itself
+    const center = maplibregl.LngLat.convert(camera.center).toArray();
+    const ground = map.queryTerrainElevation(center);
+    const seen = { center, zoom: camera.zoom, bearing: options.bearing ?? map.getBearing(), pitch: options.pitch ?? map.getPitch(), ground: ground ?? 0 };
+    const high = (point) => (ground == null ? 0 : map.queryTerrainElevation(point) ?? ground);
+    const next = roomFor(keep.map(([lon, lat]) => onScreen([lon, lat, high([lon, lat])], seen, size)), things, size, room, { reach: PIN_REACH });
+    if (Object.keys(next).every((side) => next[side] === room[side])) break;
+    room = next;
+  }
+  return room;
+}
+
+/**
+ * Moves the camera to a box, with room around it: less room on a small map, where fixed margins would not fit.
+ * `keep`: places that must not end up under the map's buttons, the stops of a way: [[lon, lat]].
+ */
+export function fitTo(box, { padding, keep = [], ...options }) {
   const { clientWidth, clientHeight } = map.getContainer();
-  map.fitBounds(box, { padding: Math.min(padding, Math.floor(Math.min(clientWidth, clientHeight) / 6)), ...options });
+  const least = Math.min(padding, Math.floor(Math.min(clientWidth, clientHeight) / 6));
+  const room = { top: least, right: least, bottom: least, left: least };
+  map.fitBounds(box, { padding: keep.length ? clearOf(box, keep, room, options) : room, ...options });
 }
 
 // What the panel points at on the map: features in the "hover" source. A line is drawn

@@ -139,7 +139,7 @@ async function visit(context, address) {
   await page.waitForFunction(() => skiApp.offline !== undefined, null, { timeout: 120_000 }).catch(() => {});
   const marks = await page.evaluate(() => performance.getEntriesByType('mark')
     .filter((mark) => mark.name.startsWith('ski:')).map((mark) => [mark.name.slice(4), Math.round(mark.startTime)]));
-  const facts = await page.evaluate(() => document.querySelector('#engine')?.textContent ?? '');
+  const facts = await page.evaluate(() => skiApp.facts().join(' · '));
   await page.close();
   context.removeAllListeners('requestfinished');
   return { first, settled, marks, facts, requests: [...requests.values()] };

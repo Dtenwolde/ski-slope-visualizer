@@ -12,12 +12,15 @@
 // once for a pair of stops, and the answer is kept for five minutes. Without an answer
 // the links are all there is, and nothing is said of it: SBB's own page has every
 // connection anyway.
+//
+// Whose the stops and the timetable are is said with the map's other sources, behind its
+// ⓘ (the credits in mode.js), and not in the block.
 import { h, metres, spell } from '../../core/util.js';
 import { sql, withFile } from '../../core/db.js';
 import { dataFiles } from '../../core/files.js';
 import { later } from '../../core/later.js';
 import { cached } from '../../core/forecast.js';
-import { timetable, connectionsUrl, upcoming } from './timetable.js';
+import { timetable, connectionsUrl, upcoming, aside } from './timetable.js';
 
 const FOLDER = 'transit';                 // data/transit/, beside the modes' folders
 /** How far from an end its stop may lie, as the crow flies: further than this is no way to get there. */
@@ -28,8 +31,6 @@ const STATION_M = 150;
 const SHOWN = 3, KEEP_MIN = 5;
 /** How long a trip has to stay in the panel before its connections are asked for: a stop that is being dragged asks for none. */
 const SETTLE_MS = 700;
-
-const STOPS_SOURCE = 'https://data.geo.admin.ch/browser/index.html#/collections/ch.bav.haltestellen-oev';
 
 // ---- The stops.
 // What stops at one, by the letters the list has for it (scripts/transit/build.sql).
@@ -156,8 +157,8 @@ export async function showTransit(box, trip) {
     box.replaceChildren(
       h('h3', {}, 'By public transport'),
       h('dl', {}, ...rows),
-      start || end ? h('p', { class: 'note' }, 'Distances as the crow flies: the way to a stop may be longer. Stops: ',
-        link(STOPS_SOURCE, 'Federal Office of Transport'), '.') : null);
+      // only of a stop that lies some way off: one across the street needs no word on how its distance is measured
+      ...(aside([start, end]) ? [h('p', { class: 'note' }, 'Distances as the crow flies: the way to a stop may be longer.')] : []));
     box.hidden = false;
 
     if (!next || navigator.onLine === false) return;
@@ -166,9 +167,7 @@ export async function showTransit(box, trip) {
       if (overtaken()) return;
       const found = await connections(end, start).catch(() => []);
       if (overtaken() || !found.length) return;
-      next.replaceChildren(
-        h('ol', { 'aria-label': 'The next connections back' }, ...found.map(connectionItem)),
-        h('small', {}, 'The next connections. Timetable data: ', link('https://opentransportdata.swiss/', 'opentransportdata.swiss'), '.'));
+      next.replaceChildren(h('ol', { 'aria-label': 'The next connections back' }, ...found.map(connectionItem)));
       next.hidden = false;
     });
   } catch {

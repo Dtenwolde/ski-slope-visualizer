@@ -4,6 +4,7 @@ import { sql, plainSql } from '../../core/db.js';
 import { map, setData, hover, mark } from '../../core/map.js';
 import { firstLine } from '../../core/status.js';
 import { showView } from '../../core/panel.js';
+import { toTop } from '../../core/layout.js';
 import { lineChart } from '../../core/chart.js';
 import { sky } from '../../core/forecast.js';
 import { state, sync } from './state.js';
@@ -65,7 +66,7 @@ export async function selectArea(id, { fly = true } = {}) {
   $('area-list').hidden = true;
   $('area-card').hidden = false;
   showView('areas');
-  $('view-areas').scrollTop = 0;
+  toTop($('view-areas'));
   const where = [area.canton, area.also_in].filter(Boolean).join(', ');      // its canton, and the country across the border
   $('area-name').textContent = where ? `${area.name} (${where})` : area.name;
   if (fly) map.flyTo({ center: [area.lon, area.lat], zoom: 12.3, pitch: 55 });

@@ -93,20 +93,38 @@ const KEPT_HIKE = 'map=10.8/47.27/9.4';           // the Alpstein, from too far 
 const HIKE_THERE = 'tab=plan&stops=9.45594%2C47.297%3B9.34285%2C47.24906';     // from Brülisau up the Säntis
 const PHONE = { width: 390, height: 844 };
 const MOST_TILES = 2500;                          // what one press may fetch (js/core/area.js)
-/** Presses "Keep this area offline" and then "Keep it": what the page said before and after, and how long it took. */
+/** The card of "Layers" and "Offline" on the map: what of it shows, how large it is, and whether it leaves the middle of the map in sight. */
+const card = (page) => page.evaluate(() => {
+  const seen = (id) => document.getElementById(id).getClientRects().length > 0;
+  const box = document.getElementById('layers').getBoundingClientRect(), map = document.getElementById('map').getBoundingClientRect();
+  return { headings: seen('layers-heads'), layers: seen('layers-list'), offline: seen('keep'), key: seen('steep-key'),
+           size: [Math.round(box.width), Math.round(box.height)], map: [Math.round(map.width), Math.round(map.height)],
+           clearOfTheMiddle: box.left >= map.left && box.right <= map.right && box.bottom < map.top + map.height / 2 };
+});
+/**
+ * Under "Offline", presses "Keep this area offline" and then "Keep it": what the page
+ * said before and after, how long it took, and the card while it asked and while it fetched.
+ */
 async function keep(page) {
   await page.waitForFunction(() => skiApp.map.loaded() && skiApp.map.areTilesLoaded(), null, { timeout: 60_000 });
   await page.waitForTimeout(1500);
-  if (await page.locator('#layers-toggle').getAttribute('aria-expanded') !== 'true') await page.click('#layers-toggle');
+  if (await page.locator('#offline-toggle').getAttribute('aria-expanded') !== 'true') await page.click('#offline-toggle');
   await page.waitForSelector('#keep-area', { state: 'visible', timeout: 30_000 });
   await page.click('#keep-area');
   await page.waitForSelector('#keep-yes', { state: 'visible', timeout: 30_000 });
   const asked = await page.locator('#keep .note').textContent();
+  const whileAsked = await card(page);
   const started = Date.now();
   await page.click('#keep-yes');
+  await page.waitForSelector('#keep-stop', { state: 'visible', timeout: 30_000 });
+  const whileFetching = await card(page);
   await page.waitForFunction(() => document.getElementById('keep').dataset.state === 'idle', null, { timeout: 600_000 });
-  return { asked, said: await page.locator('#keep .note').textContent(), seconds: Math.round((Date.now() - started) / 1000) };
+  return { asked, said: await page.locator('#keep .note').textContent(), seconds: Math.round((Date.now() - started) / 1000),
+           card: { asked: whileAsked, fetching: whileFetching, after: await card(page) } };
 }
+/** While it asks and while it fetches: the question or the progress and nothing else, small, and clear of the middle of the map. */
+const compact = ({ asked, fetching, after }) => [asked, fetching].every((it) => it.offline && !it.headings && !it.layers && !it.key && it.clearOfTheMiddle)
+  && asked.size[1] <= 130 && fetching.size[1] <= 80 && after.headings && after.offline && !after.layers;
 /** The areas kept, as the page has listed them, and how many files their store holds. */
 const areas = (page) => page.evaluate(async () => {
   const store = await caches.open('ski-areas-v1');
@@ -216,6 +234,7 @@ try {
     'no more is fetched than one press may fetch, and no faster than 25 files a second');
   expect(/^(base|relief)\.vt 5-14, (base|relief)\.vt 5-14, mapterhorn 5-12$/.test(skiArea.kinds) && !/^\d/.test(skiArea.name),
     'the base map and the terrain are kept from the country as a whole down to their finest level, under the name of a place');
+  expect(compact(skiKept.card), 'while it asks and while it fetches, the card on the map is a line or two and its buttons, and the area stays in sight');
   await keeping.page.close();
 
   // ---- and one on a phone in the hiking mode: the national map, the steep slopes, and trails that looking from this far never read
@@ -234,6 +253,7 @@ try {
   expect(/pixelkarte-farbe 5-15, hangneigung 5-14$/.test(hikeArea?.kinds) && !/^\d/.test(hikeArea?.name) && hikeArea?.asked <= MOST_TILES + hikeArea?.fonts,
     'the national map is kept down to its 1:25,000 sheet, under the name of a place though the map shows none of its own');
   expect(megabytesIn(hikeKept.asked) > 0.6 * hikeArea?.megabytes && megabytesIn(hikeKept.asked) < 1.6 * hikeArea?.megabytes, 'and takes roughly what the page said');
+  expect(compact(hikeKept.card) && hikeKept.card.asked.map[0] === PHONE.width, 'on the phone too the area stays in sight while it asks and while it fetches, with the steep slopes and their key on');
   expect(lostOnline.length === 0, 'with a connection no request is lost');
   await pocket.page.close();
 
@@ -417,9 +437,22 @@ try {
   expect(lostZermatt.length > 0, 'the area that was only looked at has been pushed out by the long look elsewhere');
   expect(skiAfter === 0 && hikeAfter === 0 && trailsAfter > 500 && quietAfter, 'the areas that were kept have not: both are complete, and no request is lost');
 
-  // ---- the list of the areas: a name takes the map there, and the cross drops one
+  // ---- the list of the areas, under "Offline": a name takes the map there, and the cross drops one
   await after.page.click('#layers-toggle');
+  const layersOpen = await card(after.page);
+  await after.page.click('#offline-toggle');           // the two share one place: the layers close
   await after.page.waitForSelector('#kept-areas li', { state: 'visible', timeout: 30_000 });
+  const offlineOpen = await card(after.page);
+  // as a finger finds it: the headings, the button, and each area's name and cross
+  const finger = await context.newCDPSession(after.page);
+  await finger.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  const forAFinger = await after.page.evaluate(() => ({ coarse: matchMedia('(pointer: coarse)').matches,
+    buttons: [...document.querySelectorAll('#layers button')].filter((button) => button.getClientRects().length).map((button) => {
+      const box = button.getBoundingClientRect();
+      return [button.textContent, Math.round(box.width), Math.round(box.height)];
+    }) }));
+  await finger.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  await finger.detach();
   const names = await after.page.locator('#kept-areas .name').allTextContents();
   await after.page.locator('#kept-areas .name').nth(1).click();
   await after.page.waitForTimeout(500);
@@ -436,7 +469,13 @@ try {
     const held = await Promise.all(addressesOf(area).map((one) => store.match(one, { ignoreVary: true })));
     return { files: held.length, missing: held.filter((file) => !file).length };
   });
-  print('The areas kept', { names, went, filesBefore: keptBefore, left, ofTheOneLeft: missing });
+  await after.page.click('#layers-toggle');             // and the other way round
+  const layersAgain = await card(after.page);
+  print('The areas kept', { names, went, filesBefore: keptBefore, left, ofTheOneLeft: missing, card: { layersOpen, offlineOpen, layersAgain }, forAFinger });
+  expect(forAFinger.coarse && forAFinger.buttons.length === 7 && forAFinger.buttons.every(([, width, height]) => width >= 40 && height >= 40),
+    'on a touch screen every button of that card is 40 px or more each way: the headings, the button, the names and the crosses');
+  expect(layersOpen.layers && !layersOpen.offline && offlineOpen.offline && !offlineOpen.layers && layersAgain.layers && !layersAgain.offline,
+    'the layers and the areas kept are two headings of one card: opening one closes the other');
   expect(names.length === 2 && Math.abs(went.lon - 9.4) < 0.01 && Math.abs(went.lat - 47.27) < 0.01, 'the name of an area in the list takes the map there');
   expect(left.list.length === 1 && left.list[0].mode === 'hiking' && left.files < keptBefore && left.files > 100 && missing.missing === 0,
     'an area is dropped by its cross, and the other one loses nothing by it');

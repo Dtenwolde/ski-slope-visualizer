@@ -1,4 +1,5 @@
-// What the page says about itself: the line under the search, and the facts in the SQL console.
+// What the page says about itself: the line under the search, and the facts about the
+// engine, which are not on the page.
 import { $ } from './util.js';
 
 export const firstLine = (error) => String(error.message ?? error).split('\n')[0];
@@ -15,9 +16,12 @@ export function say(key, text, isError = false) {
 }
 export const status = (text, isError = false) => say('main', text, isError);
 
-// How the engine did is told in the SQL console, for those who open it.
+// How the engine did: what it read, how long a query took, how a way was found. The page
+// is for whoever is out on the mountain and does not show this; it is kept for whoever
+// opens the browser's console, `skiApp.facts()`, and for the walk-throughs.
 const engineFacts = new Map();
 export function fact(key, text) {
   engineFacts.set(key, text);
-  $('engine').textContent = `${[...engineFacts.values()].join(' · ')}.`;
 }
+/** The facts so far, each as a line. */
+export const facts = () => [...engineFacts.values()];

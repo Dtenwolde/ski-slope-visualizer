@@ -1,7 +1,11 @@
 // Keeping an area: the map of what is in view is fetched down to its finest level and
 // held apart from what is merely looked at, so that it is there on the mountain, where
-// there is no connection. The button is behind "Layers", under the basemaps, because what
-// is kept is the map as it is chosen there:
+// there is no connection. Its place on the map is "Offline", beside "Layers": the two are
+// headings of one card and open one at a time. Under "Offline" are the button, the areas
+// kept so far, and what the page says about them. While it asks what a press would take,
+// and while it fetches, the card is no more than a line or two and its buttons, so that
+// on a small map the ground in question stays in sight. What is kept is the map as it is
+// chosen under "Layers":
 //
 //   the base map        its shapes and its relief, from the country as a whole down to
 //                       their finest level, and its fonts and symbols
@@ -16,7 +20,7 @@
 // into a store of its own that it answers from and never trims (AREAS in ../../sw.js):
 // what is looked at afterwards does not push a kept area out. The list of the areas lies
 // in that same store, so that the list and what it lists come and go together.
-import { map } from './map.js';
+import { map, NARROW } from './map.js';
 import { pictures } from './base.js';
 import { intoAreas, newerWorker, persist, workerReady } from './offline.js';
 import { $, h, fmt } from './util.js';
@@ -132,83 +136,110 @@ async function nameOf(box) {
 }
 
 /**
- * Wires the button behind "Layers" and lists the areas kept. Call once the mode's layers
- * are on the map. Where the browser has no service worker the button stays hidden: there
- * the page does not open without a connection at all.
+ * Wires "Offline" on the map and lists the areas kept. Call once the mode's layers are on
+ * the map. Where the browser has no service worker the heading stays hidden: there the
+ * page does not open without a connection at all.
  */
 export async function keepAreas(mode) {
   if (!globalThis.caches) return;
   await workerReady();
 
-  const box = $('keep'), button = $('keep-area');
+  const card = $('layers'), head = $('offline-toggle'), layers = $('layers-list'), box = $('keep'), button = $('keep-area');
   const says = h('p', { class: 'note', role: 'status', hidden: true });
   const bar = h('progress', { max: 1, value: 0, hidden: true, 'aria-label': 'How much of the area has been fetched' });
-  const choice = h('div', { class: 'choice', hidden: true },
-    h('button', { type: 'button', id: 'keep-yes', onclick: () => fetchIt() }, 'Keep it'),
-    h('button', { type: 'button', onclick: () => { tell(''); state('idle'); } }, 'Not now'));
+  const yes = h('button', { type: 'button', id: 'keep-yes', onclick: () => fetchIt() }, 'Keep it');
+  const choice = h('div', { class: 'choice', hidden: true }, yes, h('button', { type: 'button', onclick: () => leave('') }, 'Not now'));
   const stop = h('button', { type: 'button', id: 'keep-stop', hidden: true, onclick: () => { stopped = true; stop.disabled = true; } }, 'Stop');
   const list = h('ul', { id: 'kept-areas', 'aria-label': 'The areas kept on this device' });
   box.append(says, bar, choice, stop, list);
 
-  let planned = null, stopped = false;
+  // `turn` counts the questions: an answer that comes after a newer question, or after the choice was made, is dropped.
+  let planned = null, stopped = false, turn = 0;
   function tell(text) {
     says.textContent = text;
     says.hidden = !text;
   }
-  /** 'idle': the button. 'asked': what it would take, and the choice. 'fetching': how far it is, and Stop. */
+  /**
+   * 'idle': the button and the areas kept. 'asked': what it would take, and the choice.
+   * 'fetching': how far it is, and Stop. In the last two the card shows nothing else (style.css).
+   */
   function state(now) {
-    box.dataset.state = now;
+    const held = card.contains(document.activeElement) || stop.disabled;          // Stop, once pressed, cannot hold the keyboard
+    box.dataset.state = card.dataset.keep = now;
     button.hidden = now !== 'idle';
     choice.hidden = now !== 'asked';
     bar.hidden = stop.hidden = now !== 'fetching';
     stop.disabled = false;
-    for (const cross of list.querySelectorAll('.drop')) cross.disabled = now === 'fetching';
+    list.hidden = now !== 'idle' || !list.children.length;
+    // What was pressed is gone from the card: the keyboard goes on with what took its place.
+    if (held && !box.hidden) ({ idle: button, asked: yes, fetching: stop })[now].focus();
+  }
+  /** Back to the button, with a word on why if there is one. */
+  function leave(why) {
+    turn += 1;
+    tell(why);
+    state('idle');
   }
 
+  /** Opens what is under "Offline", or closes it. It shares its place with the layers: they close when it opens. */
+  function open(wide) {
+    if (wide && !layers.hidden) $('layers-toggle').click();
+    if (!wide && box.contains(document.activeElement)) head.focus();
+    box.hidden = !wide;
+    head.setAttribute('aria-expanded', String(wide));
+    if (!wide && box.dataset.state !== 'fetching') leave('');          // closed, it forgets what it said and what it asked
+  }
+  head.addEventListener('click', () => open(box.hidden));
+  // And it closes when they open, whatever opened them.
+  new MutationObserver(() => { if (!layers.hidden && !box.hidden) open(false); }).observe(layers, { attributeFilter: ['hidden'] });
+
   function show(areas) {
+    const held = list.contains(document.activeElement);
     list.replaceChildren(...areas.map((area) => h('li', {},
-      h('button', { type: 'button', class: 'name', title: 'Shows this area on the map',
-                    onclick: () => map.fitBounds(area.box, { padding: 0, pitch: 0, bearing: 0 }) }, area.part ? `${area.name} (part)` : area.name),
+      h('button', { type: 'button', class: 'name', title: 'Shows this area on the map', onclick: () => goTo(area) }, area.part ? `${area.name} (part)` : area.name),
       h('span', {}, megabytes(area.bytes)),
       h('button', { type: 'button', class: 'drop', title: `Drops ${area.name} from this device`, 'aria-label': `Drop ${area.name}`,
                     onclick: () => drop(area.id) }, '×'))));
-    list.hidden = !areas.length;
+    list.hidden = box.dataset.state !== 'idle' || !areas.length;
+    if (held) button.focus();                    // the line that was pressed is gone
+  }
+  /** The map goes to an area. On a small screen the list would lie over it: the card closes. */
+  function goTo(area) {
+    map.fitBounds(area.box, { padding: 0, pitch: 0, bearing: 0 });
+    if (NARROW.matches) open(false);
   }
 
-  /** The press on the button: what keeping the area in view would take, before anything is fetched. */
+  /**
+   * The press on the button: what keeping the area in view would take, before anything
+   * is fetched. Asked again when the map has moved before the choice is made: the answer
+   * is for what is in view then.
+   */
   async function ask() {
-    if (!navigator.onLine) {
-      tell('There is no connection now. An area is kept while there is one.');
-      return;
-    }
+    turn += 1;
+    const mine = turn;
+    if (!navigator.onLine) return leave('There is no connection now. An area is kept while there is one.');
     const area = map.getBounds().toArray().map((corner) => corner.map((degrees) => Number(degrees.toFixed(5))));
     const made = plan(area, kindsShown());
-    if (!made) {
-      tell('This is too much ground to keep at once. Zoom in on a region and try again.');
-      return;
-    }
+    if (!made) return leave('This is too much ground to keep at once. Zoom in on a region and try again.');
     const held = (await listed()).reduce((sum, kept) => sum + kept.bytes, 0);
-    if (held + made.bytes > MOST_KEPT) {
-      tell(`The areas kept may take ${megabytes(MOST_KEPT)} in all, and with this one they would take more. Drop one of them first.`);
-      return;
-    }
     const { quota = Infinity, usage = 0 } = await navigator.storage?.estimate?.().catch(() => null) ?? {};
-    if (quota - usage < made.bytes * 1.1) {
-      tell(`This device has not enough room left for this area (${megabytes(made.bytes, { about: true })}).`);
-      return;
-    }
+    if (mine !== turn) return;
+    if (held + made.bytes > MOST_KEPT) return leave(`The areas kept may take ${megabytes(MOST_KEPT)} in all, and with this one they would take more. Drop one of them first.`);
+    if (quota - usage < made.bytes * 1.1) return leave(`This device has not enough room left for this area (${megabytes(made.bytes, { about: true })}).`);
     const what = ['the map as close in as it goes', ...pictures().map((picture) => picture.words)];
     const all = what.length > 1 ? `${what.slice(0, -1).join(', ')} and ${what.at(-1)}` : what[0];
     const about = megabytes(made.bytes, { about: true }).replace(/^a/, 'A');
     tell(made.whole ? `${about} for what is in view: ${all}.`
-      : `${about} for what is in view. This is a lot of ground, so it is kept less close in than the map goes: zoom in first to keep a smaller area in full.`);
+      : `${about} for what is in view, less close in than the map goes: zoom in first to keep a smaller area in full.`);
     planned = { box: area, kinds: made.kinds, files: filesOfTheMap() };
-    state('asked');
+    if (box.dataset.state !== 'asked') state('asked');
   }
+  map.on('moveend', () => { if (box.dataset.state === 'asked') ask(); });
 
   /** Fetches what was planned, a few files at a time, and says how it went. */
   async function fetchIt() {
     const area = { id: String(Date.now()), name: placeIn(planned.box) ?? 'An area', ...planned, mode: mode.id, bytes: 0, asked: 0, part: true, at: Date.now() };
+    turn += 1;
     stopped = false;
     bar.value = 0;
     tell('Fetching the map…');
@@ -277,7 +308,7 @@ export async function keepAreas(mode) {
   button.addEventListener('click', ask);
   show(await listed());
   state('idle');
-  box.hidden = false;
+  head.hidden = false;
 
   // What the mode keeps region by region is asked for again on a later visit: a region
   // whose file has changed since is fetched anew, the others are there already.

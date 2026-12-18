@@ -29,5 +29,4 @@ export default routesMode({
   caveat: '',
   creator: 'Swiss mountain bike routes',
   file: 'mtb',
-  town: 'Davos',
 });

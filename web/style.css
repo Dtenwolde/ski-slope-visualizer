@@ -28,7 +28,7 @@ body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: 
 /* The header, the search and the tabs stay put; the view under them scrolls on its own. */
 #panel { display: flex; flex-direction: column; min-height: 0; padding: 14px 16px 10px; border-right: 1px solid var(--hairline); }
 .view { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -16px; padding: 4px 16px 16px; }
-#stage { display: grid; grid-template-rows: 1fr auto; min-width: 0; min-height: 0; }
+#stage { display: grid; grid-template-rows: minmax(0, 1fr); min-width: 0; min-height: 0; }
 #map { position: relative; min-width: 0; min-height: 0; }
 #map.picking canvas { cursor: crosshair !important; }
 
@@ -44,7 +44,10 @@ h3 { font-size: 12px; font-weight: 600; margin: 14px 0 4px; }
 #status.error, .error { color: var(--error); }
 code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92em; }
 a { color: inherit; }
-footer { padding-top: 8px; border-top: 1px solid var(--hairline); }
+footer { display: flow-root; padding-top: 8px; border-top: 1px solid var(--hairline); }
+/* At the right of the credits' last line where it has the room, and on a line of its own where it has not. */
+#made-with { float: right; display: flex; align-items: center; gap: 6px; margin-left: 12px; }
+#made-with img { display: block; }
 
 button, select, input, textarea { font: inherit; color: var(--text-primary); }
 button { padding: 3px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); cursor: pointer; white-space: nowrap; }
@@ -100,6 +103,13 @@ th[aria-sort=descending]::after { content: " ▼"; font-size: 9px; }
 /* A stage is known by the two places it runs between: its name goes over two lines sooner than it is cut short. */
 #card-stages td.name { white-space: normal; overflow-wrap: anywhere; }
 #routes td:first-child { white-space: nowrap; }
+/* The dash before a route's number is the colour of its class of route on the map. While the map is coloured by
+   something else, which is while the list says above what its colours stand for, the dash is left out: in the
+   list, on a route's card and in what the search finds. */
+#map-keys:not([hidden]) ~ #route-list #routes .key, #map-keys:not([hidden]) ~ #card #card-name .key,
+#panel:has(#map-keys:not([hidden])) #search-results .key { display: none; }
+/* A long table of stages is folded to its first rows: the button under it opens it and folds it again. */
+#card-stages-all { margin-top: 6px; font-size: 12px; }
 /* A grade from one to three, as dots. */
 .grade { font-size: 9px; letter-spacing: 1px; }
 .scroll { max-height: 180px; overflow-y: auto; }
@@ -152,6 +162,10 @@ summary { cursor: pointer; }
 #stops li { transition: transform .12s; }
 #stops li.moving { position: relative; z-index: 1; transition: none; background: var(--surface-1); box-shadow: 0 2px 8px rgb(0 0 0 / .2); }
 #stops li.moving .grip { cursor: grabbing; }
+/* The way back of a round trip: a row of the list that is no stop of its own. Its A is the start's, drawn hollow. */
+#stops li.back { border-style: dashed; color: var(--text-secondary); }
+#stops li.back .grip { visibility: hidden; }
+#stops li.back b { background: none; color: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent); }
 /* Getting to a trip and back by public transport: the stop at each end, the timetable between them, the next connections back. */
 .transit dl { margin-bottom: 4px; }
 .transit dd b { font-weight: 600; }
@@ -170,6 +184,8 @@ summary { cursor: pointer; }
 .badge { display: grid; place-items: center; min-width: 18px; min-height: 0; height: 18px; padding: 0 4px; border: 1.5px solid #ffffff; border-radius: 9px; background: var(--accent); color: #ffffff; font-size: 11px; font-weight: 700; line-height: 1; box-shadow: 0 1px 3px rgb(0 0 0 / .4); }
 .badge:hover, .badge[aria-current=true] { background: var(--text-primary); }
 #route-result { font-size: 13px; margin-top: 10px; }
+/* How a trip is counted: one line, and the rest behind it, under the line's own words. */
+#route-note div { margin: 2px 0 0 13px; }
 /* Trips kept on this device (core/saved.js): under the plan, each with what it is and a cross to forget it. */
 #saved { margin-top: 12px; font-size: 13px; }
 #saved summary { cursor: pointer; color: var(--text-secondary); }
@@ -190,6 +206,8 @@ summary { cursor: pointer; }
 .lead { margin: 0 0 8px; font-size: 13px; }
 h2 small { font-weight: 400; font-size: 12px; color: var(--text-secondary); }
 #card-ways { margin-bottom: 8px; }
+/* The GPX file is offered with the route's facts, above the chart. */
+#card-actions { margin-top: 0; }
 /* The day and the time of the sun colouring. */
 .row { display: flex; gap: 6px; }
 #sun-date { flex: 1; min-width: 0; padding: 4px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); }
@@ -207,51 +225,58 @@ h2 small { font-weight: 400; font-size: 12px; color: var(--text-secondary); }
 
 /* Small cards on the map: the layer switches, and the avalanche key while that layer is on. */
 .map-card { position: absolute; z-index: 4; left: 10px; background: var(--surface-1); border-radius: 8px; box-shadow: 0 0 0 2px rgb(0 0 0 / .1); font-size: 13px; }
-#layers { top: 10px; }
-#layers-toggle { border: 0; background: none; padding: 6px 12px; font-weight: 500; }
-#layers-list { padding: 0 12px 8px; }
+/* One card with two headings, open one at a time: the layers, and the areas kept for use without a connection. */
+/* It keeps clear of the map's own buttons on the right, and a list taller than a small map scrolls inside it. */
+#layers { top: 10px; display: flex; flex-direction: column; align-items: flex-start; max-width: calc(100% - 68px); max-height: calc(100% - 20px); }
+#layers-heads { display: flex; }
+#layers-toggle, #offline-toggle { border: 0; background: none; padding: 6px 12px; font-weight: 500; }
+#layers-heads [aria-expanded=true] { box-shadow: inset 0 -2px var(--text-primary); border-radius: 0; }
+#layers-list, #keep { align-self: stretch; min-height: 0; overflow-y: auto; }
+#layers-list { padding: 6px 12px 8px; }
 #base { margin: 2px 0 8px; min-width: 190px; }
 #steep-key { display: flex; gap: 10px; margin: 0; padding: 0 12px 8px; white-space: nowrap; }
 #steep-key .swatch { margin-right: 3px; }
-/* An area kept for use without a connection (js/core/keep.js): the button under the layers, what it says, and the areas kept. */
-/* With them the list behind "Layers" can be taller than a small map: it scrolls inside its card then. */
-#layers { display: flex; flex-direction: column; align-items: flex-start; max-height: calc(100% - 20px); }
-#layers-list { align-self: stretch; min-height: 0; overflow-y: auto; }
-#keep { max-width: 214px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--hairline); }
-#keep-area, #keep-stop { width: 100%; }
+/* Under "Offline" (js/core/keep.js): the button, what it says, and the areas kept. */
+#keep { width: 240px; max-width: 100%; padding: 8px 12px 10px; }
+#keep-area { width: 100%; }
 #keep .note { margin: 0 0 6px; }
 #keep-area + .note { margin-top: 6px; }
-#keep progress { display: block; width: 100%; height: 6px; margin-bottom: 6px; accent-color: var(--accent); }
 #keep .choice { display: flex; gap: 6px; }
 #keep .choice button { flex: 1; }
+/* While it asks and while it fetches the card is that and no more: a line or two and the buttons, so that the ground in question stays in sight on a small map. */
+#layers[data-keep=asked] > :not(#keep), #layers[data-keep=fetching] > :not(#keep) { display: none; }
+#keep[data-state=asked] { width: 300px; }
+#keep[data-state=asked] .note { margin: 0 0 8px; font-size: 13px; color: var(--text-primary); }
+#keep[data-state=fetching] { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 8px; }
+#keep[data-state=fetching] .note { grid-area: 1 / 1; margin: 0; }
+#keep-stop { grid-area: 1 / 2; }
+#keep progress { grid-area: 2 / 1 / auto / -1; display: block; width: 100%; height: 6px; accent-color: var(--accent); }
 #kept-areas { list-style: none; margin: 8px 0 0; padding: 0; font-size: 12px; }
 #kept-areas li { display: flex; align-items: center; gap: 6px; }
 #kept-areas span { color: var(--text-secondary); white-space: nowrap; }
 #kept-areas .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; border: 0; background: none; padding: 2px 0; text-align: left; text-decoration: underline; }
 #kept-areas .drop { border: 0; background: none; padding: 0 6px; font-size: 16px; line-height: 1; color: var(--text-secondary); }
 #kept-areas .drop:hover { color: var(--text-primary); }
+/* For a finger, everything in it is 40 px or more each way. */
+@media (pointer: coarse) {
+  #layers-toggle, #offline-toggle, #base button, #keep button { min-height: 40px; }
+  #kept-areas { font-size: 13px; }
+  #kept-areas .drop { min-width: 40px; margin-right: -8px; }
+}
 #danger-key { bottom: 10px; width: 250px; padding: 8px 12px 10px; }
-
-#console { border-top: 1px solid var(--hairline); background: var(--surface-1); min-width: 0; }
-#console .bar { display: flex; gap: 8px; align-items: center; padding: 6px 10px; }
-#console .bar select { width: auto; max-width: 260px; padding: 3px 6px; }
-#console-status { font-size: 12px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-#engine { margin: 0; padding: 0 10px 8px; }
-#console .body { display: grid; grid-template-columns: minmax(280px, 2fr) 3fr; gap: 10px; height: 250px; padding: 0 10px 10px; }
-#console.closed .body, #console.closed #engine, #console.closed .bar > :not(#console-toggle) { display: none; }
-#sql { resize: none; height: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5; }
-#result { max-height: none; height: 100%; border: 1px solid var(--hairline); border-radius: 6px; }
-#result table { font-size: 12px; }
-#result th, #result td { text-align: left; padding: 3px 10px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
-#result td.num, #result th.num { text-align: right; }
-#result th { position: sticky; top: 0; background: var(--surface-2); color: var(--text-primary); }
-#result p { margin: 8px 10px; font-size: 12px; color: var(--text-secondary); }
 
 /* ---- Small screens. Upright (a phone, a tablet): the map on top, the panel under it, and a
    bar between them to drag. A phone on its side: the panel beside the map, but narrower. */
 @media (max-width: 860px) and (orientation: portrait), (max-height: 500px) {
-  #panel { padding: 0 12px; }
-  .view { margin: 0 -12px; padding: 4px 12px 16px; }
+  /* The whole panel scrolls, and of what is above a view only the tabs stay at its top: the row
+     with the search and the switch between modes go up with what is read, and are back
+     when the panel is scrolled to its top. That leaves a view the room they took. */
+  #panel { padding: 0 12px; overflow-y: auto; overscroll-behavior: contain; --tabs-h: 36px; }
+  #panel > * { flex-shrink: 0; }
+  /* A view is at least as high as the panel under the tabs: with little in it, what went up stays up. */
+  .view { order: 2; flex: 1 0 auto; min-height: calc(100% - var(--tabs-h)); overflow: visible; margin: 0 -12px; padding: 4px 12px 16px; }
+  /* What is brought into sight, by the keyboard say, comes to rest under the tabs and not behind them. */
+  .view * { scroll-margin-top: var(--tabs-h); }
   /* One row: logo, search, copy. The title is the browser tab's. */
   .top { flex-wrap: nowrap; gap: 8px; padding-top: 6px; }
   .top img { width: 30px; height: 30px; }
@@ -259,13 +284,24 @@ h2 small { font-weight: 400; font-size: 12px; color: var(--text-secondary); }
   #search-box { order: 1; flex: 1 1 auto; min-width: 0; margin-top: 0; }
   #copy-link { order: 2; }
   #search-results { max-height: 45dvh; }
-  #tabs { margin-top: 6px; }
-  #tabs button { flex: 1; }
-  /* Typing SQL on a phone is no pleasure, and the map needs the room. */
-  #console { display: none; }
-  #stage { grid-template-rows: minmax(0, 1fr); }
-  /* The licences stay behind the map's own ⓘ. */
-  footer { display: none; }
+  /* A mode with a long name gets the width it needs, the others share the rest. */
+  #mode-switch { margin-top: 8px; grid-auto-columns: minmax(max-content, 1fr); }
+  #tabs { position: sticky; top: 0; z-index: 3; height: var(--tabs-h); margin: 4px -12px 0; padding: 0 12px; background: var(--surface-1); }
+  #tabs button { flex: 1; padding-top: 0; padding-bottom: 0; }
+  /* What the page says about its loading and what went wrong is read under the tabs, and stays there with them. */
+  #status { position: sticky; top: var(--tabs-h); z-index: 2; order: 1; margin: 0 -12px; padding: 6px 12px; background: var(--surface-1); border-bottom: 1px solid var(--hairline); }
+  /* The head of a table to pick from stays under the tabs, and under that line while there is one. */
+  .list thead th { top: calc(var(--tabs-h) - 4px); }
+  #panel:has(#status:not([hidden])) .list thead th { top: calc(var(--tabs-h) + 28px); }
+  /* The licences stay behind the map's own ⓘ; what the page is made with is the panel's last line. */
+  footer { order: 3; border: 0; padding: 2px 0 14px; }
+  #credits { display: none; }
+  #made-with { float: none; margin: 0; }
+  /* Nothing in the panel is written smaller than 13 px. */
+  #panel :is(.note, h3, th, small, details, .field, .keys, .legend, .tip, .segmented button, .chips button, h2 button, li.none), #status, #made-with { font-size: 13px; }
+  #panel .end b, #stops b { font-size: 13px; }
+  #tabs button[data-count]::after { min-width: 18px; border-radius: 9px; font-size: 13px; line-height: 18px; }
+  .chart .axis text, .chart .ref text, .chart .spans text { font-size: 13px; }
   /* The avalanche key as a strip along the bottom of the small map: the five levels by number, the notes on one run of text. */
   #danger-key { right: 48px; bottom: 8px; width: auto; padding: 5px 10px 6px; font-size: 12px; line-height: 1.35; }
   #danger-key strong { margin-right: 8px; }
@@ -278,7 +314,7 @@ h2 small { font-weight: 400; font-size: 12px; color: var(--text-secondary); }
 @media (max-width: 860px) and (orientation: portrait) {
   #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--map-height, 45dvh) auto minmax(0, 1fr); }
   #stage { grid-row: 1; }
-  #handle { grid-row: 2; display: grid; place-items: center; height: 22px; cursor: row-resize; touch-action: none; border-top: 1px solid var(--hairline); }
+  #handle { grid-row: 2; position: relative; z-index: 5; display: grid; place-items: center; height: 22px; cursor: row-resize; touch-action: none; border-top: 1px solid var(--hairline); }
   #handle::before { content: ""; width: 40px; height: 4px; border-radius: 2px; background: var(--border); }
   #panel { grid-row: 3; border-right: 0; }
   #areas td:first-child { max-width: 46vw; }
@@ -291,7 +327,6 @@ h2 small { font-weight: 400; font-size: 12px; color: var(--text-secondary); }
 /* ---- Fingers: bigger things to hit, and text fields that iOS does not zoom into. */
 @media (pointer: coarse) {
   input[type=search], input[type=date], select, textarea { font-size: 16px; }
-  #sun-time { margin: 14px 0 8px; }
   button { min-height: 34px; }
   #tabs button { padding: 9px 12px; }
   .segmented button { padding: 9px 4px; }
@@ -300,9 +335,30 @@ h2 small { font-weight: 400; font-size: 12px; color: var(--text-secondary); }
   .list td { padding-top: 9px; padding-bottom: 9px; }
   .check { margin: 8px 0; }
   .check input { width: 18px; height: 18px; }
-  #stops li button, #run-close { min-width: 34px; }
-  .part li { padding: 5px 4px; }
   .pin { width: 32px; height: 32px; font-size: 14px; }
   /* A finger moved sideways over a chart reads it; up and down still scrolls the panel. */
   .chart svg { touch-action: pan-y; }
+
+  /* Whatever is pressed in the panel is 40 px or more each way. */
+  #panel { --tabs-h: 44px; }
+  #panel :is(button, select, input[type=search], input[type=date]) { min-height: 40px; }
+  #panel button { min-width: 40px; }
+  #panel summary { min-height: 40px; padding: 10px 0; }
+  #panel .part summary { padding: 2px 0; }
+  #panel details { margin-top: 2px; }
+  #panel .list :is(th, td) { height: 40px; }
+  #panel .list th[data-sort] { min-width: 40px; }
+  #panel .part li { min-height: 40px; padding: 10px 4px; }
+  #sun-time { height: 40px; margin: 4px 0 0; }
+  /* A stop's row is as high as its two buttons, and they reach its edges. */
+  #stops li { padding: 0 0 0 4px; }
+  /* Where that would stretch the page, what answers to the finger is larger than what is
+     drawn: a link in a line of text, and the bar between the map and the panel. */
+  #panel :is(.view, #made-with) a { position: relative; }
+  #panel :is(.view, #made-with) a::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; min-width: 40px; height: 40px; margin-top: -20px; }
+  #handle { height: 26px; }
+  #handle::after { content: ""; position: absolute; inset: -11px 0 -4px; }
+  /* A line of facts with a link in it is as high as a finger: links on two lines would share one otherwise. */
+  #panel :is(dt:has(+ dd a), dd:has(a)) { padding: 11px 0; }
+  #panel .transit :is(dt, dd) { padding: 0; }
 }

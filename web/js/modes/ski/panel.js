@@ -74,7 +74,7 @@ const ROUTE = `<p class="note">From one lift or run to another, through as many 
 <div id="route-bar" class="split" role="img" hidden></div>
 <div id="route-chart" class="chart" hidden></div>
 <div id="route-steps"></div>
-<p id="route-note" class="note" hidden>Times are rough: a lift at its ride time, skiing at a steady 20 km/h, no queues or breaks.</p>
+<details id="route-note" class="note" hidden><summary>Times are rough, without queues or breaks.</summary><div>A lift is counted at its ride time, skiing at a steady 20 km/h.</div></details>
 <div id="route-actions">
   <button id="route-gpx" type="button" hidden title="The route as a GPX track, for a watch or a map app">Download GPX</button>
   <button id="route-save" type="button" hidden title="Keeps this route on this device, to bring it back later">Save</button>

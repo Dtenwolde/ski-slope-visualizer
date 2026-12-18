@@ -2,7 +2,7 @@
 // of the timetable service's answer (web/js/kits/routes/timetable.js).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { timetable, connectionsUrl, upcoming } from '../../web/js/kits/routes/timetable.js';
+import { timetable, connectionsUrl, upcoming, aside, ASIDE_M } from '../../web/js/kits/routes/timetable.js';
 
 const bus = { number: 8576510, name: 'Grindelwald, Bahnhof' };
 const station = { number: 8507384, name: 'Lauterbrunnen' };
@@ -51,6 +51,18 @@ test('the next connections are those that have not left, with the times of a Swi
   // the day is Switzerland's, wherever the visitor's clock is: 23:30 there on the 4th is the 4th
   assert.equal(upcoming(answer, bus, station, { now: at('2026-07-04T21:30:00Z'), most: 3 })[0].day, 'Sun');
   assert.equal(upcoming(answer, bus, station, { now: at('2026-07-04T22:30:00Z'), most: 3 })[0].day, null);
+});
+
+test('that a way to a stop may be longer is said only of a stop that lies some way off', () => {
+  assert.equal(ASIDE_M, 300);
+  assert.equal(aside([{ away_m: 50 }, { away_m: 120 }]), false, 'both across the street');
+  assert.equal(aside([{ away_m: 50 }, { away_m: 1840 }]), true, 'one of the two is enough');
+  assert.equal(aside([{ away_m: 300 }, null]), false);
+  assert.equal(aside([{ away_m: 300.5 }, null]), true);
+  assert.equal(aside([null, null]), false, 'nothing is said of stops that are not there');
+  // a round trip names one stop for both ends
+  const stop = { away_m: 420 };
+  assert.equal(aside([stop, stop]), true);
 });
 
 test('an answer without connections, or none at all, gives none', () => {

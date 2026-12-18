@@ -8,6 +8,15 @@
 const SBB = 'https://www.sbb.ch/en/buying/pages/fahrplan/fahrplan.xhtml';
 const CONNECTIONS = 'https://transport.opendata.ch/v1/connections';
 
+/** How far from the end it serves a stop has to lie, as the crow flies, for the way to it to be worth a word. */
+export const ASIDE_M = 300;
+/**
+ * Whether one of the stops that are named ({ away_m }, or null where there is none) lies
+ * some way from its end: then the way there may be a good deal longer than the distance
+ * given, and that is said. Of a stop across the street it is not.
+ */
+export const aside = (stops) => stops.some((stop) => stop?.away_m > ASIDE_M);
+
 const query = (fields) => Object.entries(fields).map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join('&');
 
 /**

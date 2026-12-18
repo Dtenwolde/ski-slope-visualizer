@@ -30,7 +30,6 @@ export function mountPanel(mode, switcher) {
   fill($('layers-mode'), markup.layers);
   $('layers').after(fill(document.createElement('template'), markup.cards).content);
   fill($('credits'), markup.credits);
-  $('sql').placeholder = `Any DuckDB SQL. A result with a GEOMETRY column is drawn on the map. ${markup.tables}`;
 
   const ids = Object.keys(switcher.modes);
   $('mode-switch').replaceChildren(...ids.map((id) => h('button', {

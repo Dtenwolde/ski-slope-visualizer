@@ -18,6 +18,7 @@ import { fmt } from '../../core/util.js';
 import { fact, firstLine } from '../../core/status.js';
 import { config, seconds, tierSteps } from './config.js';
 import { heightsOver, climb, legs, numbers } from './trail.js';
+import { compass } from './names.js';
 import { fetchLinks, needLinks, placeStops, ensureAround, ensureEdges } from './wider.js';
 
 /** The tables a way is found over: the routes' own, or those of the wider network. */
@@ -39,7 +40,6 @@ export async function reading(regions) {
 
 /** How far from a point a stop may lie and still be meant by it. */
 const NEAR_M = 500;
-const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'];
 
 /** Something fetched or loaded once, and again after a failure. */
 const once = (load) => {
@@ -111,20 +111,22 @@ export async function buildGraph(from = 0) {
 }
 
 /**
- * What to call a point on the network: the town it is in, or how far from the nearest one
- * it lies and which way. `within`: how far from a town's middle still counts as in it.
+ * What to call a point on the network: { label, place, named }. `place` is the nearest
+ * town, `named` whether the point lies in it, within 1.5 km of its middle. The label is
+ * the town's name then, and otherwise how far from it the point lies and which way.
+ * (How a stop called after the start's own town reads in a trip: names.js.)
  */
-async function labelOf(lon, lat, within = 1500) {
+async function labelOf(lon, lat) {
   const [place] = await sql(`
     SELECT name, ST_Distance_Spheroid(ST_Point(lon, lat), ST_Point(${lon}, ${lat})) AS away_m,
            degrees(atan2((${lon} - lon) * cos(radians(lat)), ${lat} - lat)) AS bearing
     FROM place ORDER BY away_m LIMIT 1`);
-  if (!place) return `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
-  if (place.away_m < within) return place.name;
-  return `${fmt(place.away_m / 1000)} km ${COMPASS[Math.round(((place.bearing + 360) % 360) / 45) % 8]} of ${place.name}`;
+  if (!place) return { label: `${lat.toFixed(4)}, ${lon.toFixed(4)}`, place: null, named: false };
+  const named = place.away_m < 1500;
+  return { label: named ? place.name : `${fmt(place.away_m / 1000)} km ${compass(place.bearing)} of ${place.name}`, place: place.name, named };
 }
 
-/** The stop on the network nearest to a point, if one lies near enough: { id, label, lon, lat }. */
+/** The stop on the network nearest to a point, if one lies near enough: { id, label, lon, lat, place, named }. */
 export async function nearestStop(lon, lat) {
   const x = Number(lon), y = Number(lat);
   if (config.wider) await reading(ensureAround(x, y));          // a stop has its place once its region is read
@@ -135,17 +137,16 @@ export async function nearestStop(lon, lat) {
     WHERE lon BETWEEN ${x - 0.012} AND ${x + 0.012} AND lat BETWEEN ${y - 0.008} AND ${y + 0.008}
     ORDER BY away_m LIMIT 1`);
   if (!stop || stop.away_m > NEAR_M) return null;
-  return { id: stop.id, lon: stop.lon, lat: stop.lat, label: await labelOf(stop.lon, stop.lat) };
+  return { id: stop.id, lon: stop.lon, lat: stop.lat, ...await labelOf(stop.lon, stop.lat) };
 }
 
 /**
- * A stop of the network by its number, once it has its place: { id, label, lon, lat }.
- * Nobody pointed at it, so it is called by where it lies even close to a town: the corners
- * of a round trip out of a town are then not all called by the town's name.
+ * A stop of the network by its number, once it has its place: such a stop as nearestStop
+ * gives, called the same. The corners of a round trip are found this way (loops.js).
  */
 export async function stopNumbered(id) {
   const [stop] = await sql(`SELECT id, lon, lat FROM stop WHERE id = ${Number(id)} AND lon IS NOT NULL`);
-  return stop ? { id: stop.id, lon: stop.lon, lat: stop.lat, label: await labelOf(stop.lon, stop.lat, 300) } : null;
+  return stop ? { id: stop.id, lon: stop.lon, lat: stop.lat, ...await labelOf(stop.lon, stop.lat) } : null;
 }
 
 /**

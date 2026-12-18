@@ -84,25 +84,73 @@ export function climb(points) {
   return { up, down };
 }
 
+/** Whether two legs, or a leg and a stretch, go under one name: carried by the same means, on a route they share, or on no route and signposted alike. */
+function alike(a, b) {
+  if (a.carried !== b.carried) return false;
+  if (a.carried) return a.surface === b.surface;
+  return a.routes.length || b.routes.length ? a.routes.some((id) => b.routes.includes(id)) : a.category === b.category;
+}
+
+/** One leg out of several that follow each other: every number added up, and the lines of all of them. */
+const joined = (named, ...parts) => ({ ...named,
+  length_m: parts.reduce((sum, leg) => sum + leg.length_m, 0), up_m: parts.reduce((sum, leg) => sum + leg.up_m, 0),
+  down_m: parts.reduce((sum, leg) => sum + leg.down_m, 0), seconds: parts.reduce((sum, leg) => sum + leg.seconds, 0),
+  shapes: parts.flatMap((leg) => leg.shapes) });
+
+/** A step shorter than this, in metres, is not worth a line of its own. */
+export const SHORT_M = 300;
+/** Unless one is carried over it: a ferry across a river is a step at a hundred metres. Under this, a route only touches a bus line. */
+export const TOUCH_M = 50;
+const tooShort = (leg, short) => leg.length_m < (leg.carried ? Math.min(short, TOUCH_M) : short);
+
+/**
+ * Folds the short legs into their neighbours. A way that is the shortest leaves a route
+ * for forty metres to cut a corner, and crosses another for ten: as steps of their own
+ * these bury the ones that say where the way goes. The rule, shortest leg first: a leg
+ * shorter than `short` (a carried one: than TOUCH_M) joins the legs before and after it into one where those two go
+ * under one name, and becomes part of the longer of them where they do not.
+ *
+ * Nothing is lost by it: the legs that come out add up to the same length, climb, descent
+ * and time as the ones that went in, and hold the same lines in the same order. A leg
+ * keeps the name of the longer of what it is made of; two that were joined over a short
+ * one keep the routes they share. No two that follow each other go under one name.
+ */
+export function fold(list, short = SHORT_M) {
+  const out = list.map((leg) => ({ ...leg, routes: [...leg.routes], shapes: [...leg.shapes] }));
+  while (out.length > 1) {
+    let i = -1;
+    for (let j = 0; j < out.length; j++) if (tooShort(out[j], short) && (i < 0 || out[j].length_m < out[i].length_m)) i = j;
+    if (i < 0) break;
+    const before = out[i - 1], small = out[i], after = out[i + 1];
+    if (before && after && alike(before, after)) {
+      const named = before.length_m >= after.length_m ? before : after;
+      out.splice(i - 1, 3, joined({ ...named, routes: before.routes.filter((id) => after.routes.includes(id)) }, before, small, after));
+    } else if (!after || (before && before.length_m >= after.length_m)) {
+      out.splice(i - 1, 2, joined(before, before, small));
+    } else {
+      out.splice(i, 2, joined(after, small, after));
+    }
+  }
+  return out;
+}
+
 /**
  * What a ride is made of, for its steps. Stretches that follow one signposted route
  * become one leg; so do stretches on which a train, a boat or a cable car carries the
  * bike, and stretches that belong to no route: of those, the ones that follow each other
- * and are signposted alike (`category`, where the mode knows it).
+ * and are signposted alike (`category`, where the mode knows it). The legs too short to
+ * be a step are then folded into their neighbours (fold).
  *   hops   [{ routes: [ids], carried, surface, category, length_m, up_m, down_m, seconds, shape }]
+ *   short  what too short is, in metres; 0 for every leg as it is
  * A leg's `routes` are the routes all of its stretches share; its `category` is that of
  * its first stretch, which says something only of a leg on no route.
  */
-export function legs(hops) {
+export function legs(hops, short = SHORT_M) {
   const out = [];
   for (const hop of hops) {
     const last = out.at(-1);
-    const shared = last ? last.routes.filter((id) => hop.routes.includes(id)) : [];
-    const same = last && last.carried === hop.carried
-      && (hop.carried ? last.surface === hop.surface
-        : shared.length > 0 || (!last.routes.length && !hop.routes.length && last.category === hop.category));
-    if (same) {
-      last.routes = shared;
+    if (last && alike(last, hop)) {
+      last.routes = last.routes.filter((id) => hop.routes.includes(id));
       last.length_m += hop.length_m;
       last.up_m += hop.up_m;
       last.down_m += hop.down_m;
@@ -113,7 +161,7 @@ export function legs(hops) {
         up_m: hop.up_m, down_m: hop.down_m, seconds: hop.seconds, shapes: [hop.shape] });
     }
   }
-  return out;
+  return fold(out, short);
 }
 
 /** A list of numbers that came out of the database as text: "431.2 433 …". */

@@ -1,7 +1,7 @@
 // Opens the page as phones and a tablet would (size, touch, mobile user agent) and walks
-// through it with taps: the layout, an area, a run tapped on the map, the chart, a route
-// picked on the map, the bar between map and panel, the avalanche layer. Prints what it
-// saw and saves screenshots.
+// through it with taps: the layout, the panel under a finger, an area, a run tapped on the
+// map, the chart, a route picked on the map, the sizes of what is pressed and read, the bar
+// between map and panel, the avalanche layer. Prints what it saw and saves screenshots.
 //   node tests/walk/phone.mjs [address] [screenshot folder]      (without an address: the local web/ folder)
 // It is Chrome made to look like a phone: it shows what the page does with a small touch
 // screen, not what Safari on a real iPhone does.
@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { chromium, devices } from 'playwright-core';
 import { serve } from '../../scripts/serve.mjs';
 import { standIn } from './forecast.mjs';
+import { sizes } from './sizes.mjs';
 
 const [address, shots = 'out'] = process.argv.slice(2);
 await mkdir(shots, { recursive: true });
@@ -37,8 +38,10 @@ async function open(device) {
 }
 const layout = (page) => page.evaluate(() => {
   const box = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); };
-  const view = document.querySelector('.view:not([hidden])');
-  return { window: [innerWidth, innerHeight], map: box('map'), panel: box('panel'), view: [view.clientWidth, view.clientHeight],
+  const view = document.querySelector('.view:not([hidden])'), panel = document.getElementById('panel'), tabs = document.getElementById('tabs');
+  // `view`: how wide the view is and how much of it is in sight; `room`: what it has once the panel is scrolled and only the tabs are left above it
+  const seen = Math.round(panel.getBoundingClientRect().bottom - Math.max(view.getBoundingClientRect().top, tabs.getBoundingClientRect().bottom));
+  return { window: [innerWidth, innerHeight], map: box('map'), panel: box('panel'), view: [view.clientWidth, seen], room: panel.clientHeight - tabs.offsetHeight,
     widerThanScreen: document.documentElement.scrollWidth > innerWidth || document.getElementById('panel').scrollWidth > document.getElementById('panel').clientWidth,
     tab: document.querySelector('#tabs [aria-selected=true]').dataset.view };
 });
@@ -47,6 +50,20 @@ const onScreen = (page, lon, lat) => page.evaluate(([x, y]) => {
   const p = skiApp.map.project([x, y]), r = document.getElementById('map').getBoundingClientRect();
   return { x: r.left + p.x, y: r.top + p.y };
 }, [lon, lat]);
+/** Where the parts of the panel are, in px below its top edge: [top, bottom]. `status`: how high the line is that says what is loading; `under`: what is left of the panel under the tabs. */
+const parts = (page) => page.evaluate(() => {
+  const panel = document.getElementById('panel'), edge = panel.getBoundingClientRect();
+  const at = (el) => { const box = el.getBoundingClientRect(); return [Math.round(box.top - edge.top), Math.round(box.bottom - edge.top)]; };
+  return { scrolled: Math.round(panel.scrollTop), search: at(document.getElementById('search')), modes: at(document.getElementById('mode-switch')), tabs: at(document.getElementById('tabs')),
+    view: at(document.querySelector('.view:not([hidden])')), status: document.getElementById('status').offsetHeight, under: Math.round(edge.bottom - document.getElementById('tabs').getBoundingClientRect().bottom) };
+});
+/** Scrolls the panel to `top` px, or to its end. */
+const scrollPanel = (page, top = Infinity) => page.evaluate(async (y) => {
+  const panel = document.getElementById('panel');
+  panel.scrollTop = y ?? panel.scrollHeight;
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  return Math.round(panel.scrollTop);
+}, Number.isFinite(top) ? top : null);
 const settle = (page) => page.evaluate(() => new Promise((done) => (skiApp.map.isMoving() ? skiApp.map.once('idle', () => done()) : done())));
 const shot = (page, name) => page.screenshot({ path: join(shots, `${name}.png`) });
 
@@ -59,8 +76,40 @@ try {
   expect(start.map[2] === start.window[0] && start.map[3] >= 200, 'the map spans the screen and has height');
   expect(start.panel[2] === start.window[0] && start.view[1] >= 150, 'the panel is under the map, with room for its content');
   expect(!start.widerThanScreen, 'nothing is wider than the screen');
-  expect(!(await page.locator('#console').isVisible()), 'no SQL console on a phone');
   await shot(page, 'phone-1-start');
+
+  // ---- the panel under a finger: it scrolls as a whole, and of what is above the list only the tabs stay
+  const finger = await page.context().newCDPSession(page);
+  const swipe = async (x, from, to) => {
+    await finger.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: from }] });
+    for (let i = 1; i <= 10; i++) {
+      await finger.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: from + (to - from) * i / 10 }] });
+      await page.waitForTimeout(30);
+    }
+    await finger.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await page.waitForTimeout(1500);                       // it glides on for a moment
+  };
+  await swipe(start.panel[0] + start.panel[2] / 2, start.panel[1] + start.panel[3] - 50, start.panel[1] + start.panel[3] - 300);
+  const read = { ...(await parts(page)), head: await page.evaluate(() => {
+    const head = document.querySelector('#areas thead th').getBoundingClientRect(), tabs = document.getElementById('tabs').getBoundingClientRect();
+    return [Math.round(head.top - tabs.bottom), Math.round(head.bottom - tabs.bottom)];
+  }) };
+  await shot(page, 'phone-1b-read');
+  await scrollPanel(page);
+  const end = await page.evaluate(() => {
+    const made = document.getElementById('made-with').getBoundingClientRect(), panel = document.getElementById('panel').getBoundingClientRect();
+    return { says: `${document.getElementById('made-with').textContent.trim()} ${document.querySelector('#made-with img').alt}`, height: Math.round(made.height),
+      belowTheEnd: Math.round(made.bottom - panel.bottom), credits: getComputedStyle(document.getElementById('credits')).display };
+  });
+  await scrollPanel(page, 0);
+  const back = await parts(page);
+  print('The panel under a finger', { read, end, back });
+  expect(read.scrolled >= 200 && read.search[1] <= 0 && read.modes[1] <= 0 && read.tabs[0] === 0,
+    'a finger scrolls the whole panel: the search and the switch between modes go up with what is read, the tabs stay at its top');
+  expect(read.under === start.room && read.under >= start.view[1] + 80, `which leaves what is read more room (${start.view[1]} px under the whole header, ${read.under} px under the tabs)`);
+  expect(read.head[0] <= 0 && read.head[1] >= 30, 'the head of the list stays in sight under the tabs');
+  expect(end.says === 'Made with DuckDB' && end.height > 0 && end.belowTheEnd <= 0 && end.credits === 'none', 'what the page is made with is the last line of the panel; the licences stay behind the map\'s ⓘ');
+  expect(back.search[0] > 0 && back.modes[0] > back.search[1] && Math.abs(back.view[0] - (start.panel[3] - start.view[1])) <= 1, 'at the panel\'s top the search and the switch are back');
 
   // ---- tapping an area in the table opens it and moves the map there
   await page.locator('#areas tbody tr', { hasText: 'Zermatt' }).first().tap();
@@ -81,14 +130,22 @@ try {
     return r;
   });
   await page.waitForTimeout(3000);
+  const leftAt = await scrollPanel(page, 400);             // the area's card is being read, the search has gone up
   const at = await onScreen(page, target.lon, target.lat);
   await page.touchscreen.tap(at.x + 5, at.y + 5);          // a little beside the line: a finger is not exact
   await page.waitForTimeout(1500);
+  const opened = await parts(page);
+  await page.locator('#tab-areas').tap();
+  const found = await parts(page);
+  await page.locator('#tab-runs').tap();
   const run = await page.evaluate(() => ({ name: document.getElementById('run-name').textContent, shown: !document.getElementById('run').hidden,
     hint: document.getElementById('run-hint').textContent }));
   print('Run tapped on the map', { tapped: target.name, ...run, layout: await layout(page) });
   expect(run.shown && run.name === target.name && (await layout(page)).tab === 'runs', 'tapping a run opens it on the Runs tab');
   expect(run.hint.startsWith('Tap '), 'the page says "tap" on a touch screen');
+  print('The panel when a card opens, and on the tab left', { leftAt, opened, found, again: await parts(page) });
+  expect(leftAt === 400 && opened.view[0] === opened.tabs[1] + opened.status && opened.tabs[0] === 0 && opened.search[1] <= 0, 'the run\'s card is read from its top, right under the tabs, and what had gone up stays up');
+  expect(Math.abs(found.scrolled - leftAt) <= 1 && (await parts(page)).view[0] === opened.view[0], 'a tab is found again where it was left');
 
   // ---- a finger moved over the chart reads it and moves the dot on the map
   await page.locator('#chart svg').scrollIntoViewIfNeeded();
@@ -99,6 +156,7 @@ try {
   print('Chart', { tip: await page.locator('#chart .tip').innerText(), dotsOnTheMap: dot });
   expect(dot === 1, 'the chart points along the run on the map');
   await shot(page, 'phone-3-run');
+  const fit = { run: await page.evaluate(sizes) };         // how big what is pressed and read is: on the run's card, and further down on the other tabs
 
   // ---- the sun colouring: the day, the slider and the line under it fit the narrow panel
   await page.locator('#run-close').tap();
@@ -138,12 +196,24 @@ try {
   expect(route.stops.length === 2 && route.steps >= 1 && route.pins === 2 && !route.picking, 'two taps make a route');
   await shot(page, 'phone-4-route');
 
+  // ---- fingers and eyes: what is pressed is 40 px or more each way, and no word is under 13 px
+  fit.route = await page.evaluate(sizes);
+  await page.locator('#tab-runs').tap();
+  fit.runs = await page.evaluate(sizes);
+  await page.locator('#tab-areas').tap();
+  fit.area = await page.evaluate(sizes);
+  await page.locator('#tab-route').tap();
+  print('Sizes on the phone', fit);
+  for (const [tab, seen] of Object.entries(fit)) {
+    expect(seen.pressed >= 10 && !seen.small.length, `${tab}: everything pressed in the panel answers to 40 px or more each way (${seen.pressed} things)`);
+    expect(!seen.tiny.length, `${tab}: no word in the panel is smaller than 13 px`);
+  }
+
   // ---- the two stops the other way round: a finger drags the first below the second
   await page.locator('#stops').scrollIntoViewIfNeeded();
   const grips = await page.locator('#stops .grip').evaluateAll((all) => all.map((grip) => { const box = grip.getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2, width: box.width, height: box.height }; }));
-  const scrolled = () => page.evaluate(() => document.querySelector('.view:not([hidden])').scrollTop + document.scrollingElement.scrollTop);
+  const scrolled = () => page.evaluate(() => document.getElementById('panel').scrollTop + document.querySelector('.view:not([hidden])').scrollTop + document.scrollingElement.scrollTop);
   const scrolledBefore = await scrolled();
-  const finger = await page.context().newCDPSession(page);
   const touch = (type, y) => finger.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: grips[0].x, y }] });
   await touch('touchStart', grips[0].y);
   for (let i = 1; i <= 8; i++) {
@@ -154,7 +224,7 @@ try {
   await page.waitForTimeout(3000);
   const turned = await page.evaluate(() => ({ stops: skiApp.state.stops.map((s) => s.label), result: document.getElementById('route-result').textContent }));
   print('Stops the other way round, by a finger', { grips, ...turned, panelScrolledBy: (await scrolled()) - scrolledBefore });
-  expect(grips.length === 2 && grips.every((grip) => grip.width >= 34 && grip.height >= 34), 'each stop has a grip big enough for a finger');
+  expect(grips.length === 2 && grips.every((grip) => grip.width >= 40 && grip.height >= 40), 'each stop has a grip big enough for a finger');
   expect(turned.stops.join('|') === [...route.stops].reverse().join('|') && turned.result !== route.result && (await scrolled()) === scrolledBefore,
     'a finger on the grip drags the stop to another place in the order, and the panel does not scroll meanwhile');
 
@@ -167,9 +237,39 @@ try {
   await page.waitForTimeout(800);
   const dragged = await layout(page);
   print('Bar dragged up by 150 px', dragged);
-  expect(dragged.map[3] <= start.map[3] - 140 && dragged.view[1] >= start.view[1] + 140, 'dragging the bar gives the panel more room');
+  expect(dragged.map[3] <= start.map[3] - 140 && dragged.room >= start.room + 140, 'dragging the bar gives the panel more room');
   expect((await page.evaluate(() => skiApp.map.getCanvas().clientHeight)) === dragged.map[3], 'the map follows its new size');
   await shot(page, 'phone-5-more-panel');
+
+  // ---- "Offline" on the map, beside "Layers": what keeping the area takes is asked without hiding the area
+  await page.evaluate(() => document.getElementById('app').style.removeProperty('--map-height'));
+  await page.waitForSelector('#offline-toggle', { state: 'visible', timeout: 60_000 });
+  await page.waitForTimeout(500);
+  const theCard = () => page.evaluate(() => {
+    const seen = (el) => el.getClientRects().length > 0;
+    const card = document.getElementById('layers').getBoundingClientRect(), map = document.getElementById('map').getBoundingClientRect();
+    return { state: document.getElementById('keep').dataset.state, says: document.querySelector('#keep .note').textContent,
+             layers: seen(document.getElementById('layers-list')), offline: seen(document.getElementById('keep')),
+             card: [card.width, card.height].map(Math.round), map: [map.width, map.height].map(Math.round),
+             clearOfTheMiddle: card.left >= map.left && card.right <= map.right && card.bottom < map.top + map.height / 2,
+             smallestButton: Math.min(...[...document.querySelectorAll('#layers-heads button, #keep button')].filter(seen)
+               .flatMap((button) => { const box = button.getBoundingClientRect(); return [box.width, box.height]; }).map(Math.round)) };
+  });
+  await page.locator('#offline-toggle').tap();
+  const offlineOpen = await theCard();
+  await page.locator('#keep-area').tap();
+  await page.waitForSelector('#keep-yes', { state: 'visible', timeout: 30_000 });
+  const question = await theCard();
+  await shot(page, 'phone-5a-keeping-asks');
+  await page.locator('#keep .choice button', { hasText: 'Not now' }).tap();
+  await page.locator('#layers-toggle').tap();
+  const layersInstead = await theCard();
+  await page.locator('#layers-toggle').tap();
+  print('"Offline" on the phone', { offlineOpen, question, layersInstead });
+  expect(offlineOpen.offline && !offlineOpen.layers && layersInstead.layers && !layersInstead.offline, '"Layers" and "Offline" are two headings of one card: opening one closes the other');
+  expect(question.state === 'asked' && /^About \d+ MB for what is in view/.test(question.says) && question.clearOfTheMiddle && question.card[1] <= 130,
+    'what keeping the area takes is asked in a line or two at the top of the map, and the area stays in sight');
+  expect(offlineOpen.smallestButton >= 40 && question.smallestButton >= 40, 'the headings and what is under "Offline" are big enough for a finger');
 
   // ---- the avalanche layer; a tap on a region says what it is
   await page.evaluate(() => { document.getElementById('app').style.removeProperty('--map-height'); skiApp.clearRoute(); });
@@ -217,9 +317,10 @@ try {
     ['iPad Mini', 'phone-9-tablet', (l) => l.map[2] === l.window[0] && l.panel[1] > l.map[3]],
   ]) {
     const other = await open(device);
-    const seen = await layout(other);
+    const seen = { ...(await layout(other)), ...(await other.evaluate(sizes)) };
     print(device, seen);
     expect(check(seen) && !seen.widerThanScreen, `${device}: map and panel both have their place`);
+    expect(!seen.small.length && !seen.tiny.length, `${device}: what is pressed is big enough for a finger, what is read for the eye`);
     await shot(other, name);
     await other.context().close();
   }

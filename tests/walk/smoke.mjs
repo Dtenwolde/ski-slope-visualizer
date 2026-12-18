@@ -1,8 +1,8 @@
 // Opens the page in headless Chrome and walks through what it offers: the three tabs of
 // the panel, the area table and an area's forecast, the colourings (the sun by the hour among
 // them), a run's profile, routes with their times and their GPX file, a route across the
-// border, the device's location, what the panel points at on the map, the search, the SQL
-// console and a shared address; then the switch between modes, an itinerary under a high
+// border, the device's location, what the panel points at on the map, the search and a
+// shared address; then the switch between modes, an itinerary under a high
 // avalanche danger, what is asked for before its table has been read, and a second visit,
 // which finds the data files in the browser's own store. (Opening without a connection:
 // tests/walk/offline.mjs.)
@@ -11,7 +11,7 @@
 // It asks Open-Meteo and SLF for today's weather, as the page does.
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { chromium } from 'playwright-core';
+import { chromium, devices } from 'playwright-core';
 import { serve } from '../../scripts/serve.mjs';
 import { standIn } from './forecast.mjs';
 
@@ -93,12 +93,17 @@ try {
     statusShown: !document.getElementById('status').hidden,
     panelWords: document.getElementById('panel').innerText.split(/\s+/).length,
   }));
-  print('Start', { ...start, status: await content(page, '#status'), engine: await content(page, '#engine'), panel: await panel(page) });
+  const engine = (await page.evaluate(() => skiApp.facts())).join(' · ');
+  print('Start', { ...start, status: await content(page, '#status'), engine, panel: await panel(page) });
   expect(start.version.startsWith('v2.'), 'DuckDB 2.x');
   expect(start.extensions.length === 2, 'spatial and duckpgq loaded');
   expect(!start.statusShown, 'no status line once everything is loaded');
-  const engine = await content(page, '#engine');
-  expect([/DuckDB-WASM v2/, /runs drawn/, /graph of/, /forecast for/, /MB of data in 9 files/].every((fact) => fact.test(engine)), 'the engine facts are in the console');
+  // How the engine did is not on the page: it is kept for the browser's console, skiApp.facts().
+  expect([/DuckDB-WASM v2/, /runs drawn/, /graph of/, /forecast for/, /MB of data in 9 files/].every((fact) => fact.test(engine)), 'the engine facts are kept for the browser\'s console');
+  expect(await page.locator('#console, #sql, #engine').count() === 0 && !/DuckDB|DuckPGQ|SQL/.test(await text(page, '#app')), 'the page has no SQL console and no engine talk');
+  const madeWith = await page.evaluate(() => { const logo = document.querySelector('#made-with img'); return { words: document.getElementById('made-with').textContent.trim(),
+    name: logo.alt, drawn: logo.naturalWidth > 0, height: logo.getBoundingClientRect().height, to: logo.closest('a').href }; });
+  expect(madeWith.words === 'Made with' && madeWith.name === 'DuckDB' && madeWith.drawn && madeWith.height === 16 && madeWith.to === 'https://duckdb.org/', 'beside the credits: made with DuckDB, with its logo');
   expect(start.files.length === 9 && start.megabytes < 10, 'nine data files, under 10 MB together');
   expect(start.hops.n > 15000 && start.hops.without_shape === 0 && start.hops.length_off === 0 && start.hops.wrong_way === 0,
     'every hop is cut out of its run or lift: as long as it should be, and the right way round');
@@ -255,20 +260,32 @@ try {
   const leg = await pointed(page);
   const steps = await rows(page, '#route-steps details >> nth=1 >> li');
   await shot(page, '8-route-step-points-at-the-map');
-  print('Route', { ...route, listed: await rows(page, '#stops li span'), result: await text(page, '#route-result'),
+  const listed = await page.evaluate(() => [...document.querySelectorAll('#stops li')].map((li) => `${li.querySelector('b').textContent} ${li.querySelector('span').textContent}`));
+  const adding = await content(page, '#add-stop');
+  print('Route', { ...route, listed, adding, result: await text(page, '#route-result'),
     bar: await page.getAttribute('#route-bar', 'aria-label'), parts, partLines, steps: stepCount, secondPart: steps.slice(0, 4),
     pointedAt: leg, pins: await rows(page, '.pin'), tabBadge: await page.getAttribute('#tab-route', 'data-count'),
     panelWithStepsClosed: closed, panelWithOnePartOpen: await panel(page) });
   expect(route.stops.length === 3 && parts.length === 2 && stepCount >= 8, 'route through three stops has two parts');
-  expect(parts.every((part, i) => part === `${route.stops[i]} to ${route.stops[i + 1]}`), 'each part is headed by its two stops');
+  expect(parts.join('|') === `${route.stops[0]} to ${route.stops[1]}|${route.stops[1]} back to ${route.stops[0]}`, 'each part is headed by its two stops, the last one back to the start');
+  // The village is the start and the end: it is listed once, with the way back to it as the last row, and counted once.
+  expect(listed.join('|') === `A ${route.stops[0]}|B ${route.stops[1]}|A Back to the start` && adding === 'CAdd another stop' && await page.getAttribute('#tab-route', 'data-count') === '2',
+    'a route that ends where it starts lists its start once: then the way back, and the next stop would be C');
   expect(closed.tab === 'route' && closed.screens <= 1, 'the route with its steps closed fits the panel');
   expect(leg.length >= 1 && leg.every((kind) => kind === 'leg'), 'a step points at its stretch on the map');
-  // The village is the start and the end: the end has no pin of its own, which would lie on the start's.
+  // The end has no pin of its own either, which would lie on the start's.
   expect((await rows(page, '.pin')).join() === 'A,B', 'one pin per stop, and none for an end that is the start');
   expect(!/DuckPGQ|ms\b/.test(await text(page, '#route-result')), 'no engine talk in the route');
   const took = /(\d+ min|\d+ h \d\d)$/;
   expect(/, about (\d+ min|\d+ h \d\d): /.test(await text(page, '#route-result')) && partLines.every((line) => line.includes(', about '))
     && steps.every((step) => took.test(step)) && await page.locator('#route-note').isVisible(), 'the route, its parts and its steps say how long they take');
+  // what the times are worth: one line, and how they are counted behind it
+  const note = await page.evaluate(() => { const el = document.getElementById('route-note'); return { line: el.querySelector('summary').textContent, open: el.open, high: Math.round(el.getBoundingClientRect().height) }; });
+  await page.locator('#route-note summary').click();
+  note.rest = await page.locator('#route-note div').innerText();
+  await page.locator('#route-note summary').click();
+  expect(note.line === 'Times are rough, without queues or breaks.' && !note.open && note.high < 24 && note.rest === 'A lift is counted at its ride time, skiing at a steady 20 km/h.',
+    `the times are rough, says one line under the steps, and how they are counted opens under it (${note.high} px: ${note.rest})`);
   // heights: metres down on skis, metres up on each lift, and the profile of the whole route
   const high = await page.evaluate(() => ({
     result: document.getElementById('route-result').textContent,
@@ -313,7 +330,7 @@ try {
   print('The route kept on this device', { unkept, kept, unkeptAgain });
   expect(unkept.button === 'Save' && unkept.list === null, 'a route that is found can be saved');
   expect(kept.button === 'Saved, done' && kept.list === 'Saved on this device (1)' && kept.rows.length === 1 && kept.current === 1
-    && /^.+ to .+ski · [\d.,]+ k?m, about .+ · \d+ \w+×$/.test(kept.rows[0]) && /^tab=route&stops=[^&]+&tier=\w+$/.test(kept.address),
+    && /^Round trip from .+ski · [\d.,]+ k?m, about .+ · \d+ \w+×$/.test(kept.rows[0]) && /^tab=route&stops=[^&]+&tier=\w+$/.test(kept.address),
     `saved, it is listed under the route with what it is, and what is kept is its address (${kept.rows[0]})`);
   expect(unkeptAgain.button === 'Save' && unkeptAgain.list === null && unkeptAgain.address === null, 'and it can be forgotten again');
   expect(download.suggestedFilename() === 'ski-route.gpx', 'the button downloads the GPX file');
@@ -326,7 +343,7 @@ try {
     return { listed: [...document.querySelectorAll('#stops li')].map((li) => `${li.querySelector('b').textContent} ${li.querySelector('span').textContent}`),
       parts: [...document.querySelectorAll('#route-steps .part b')].map((b) => b.textContent), result: document.getElementById('route-result').textContent,
       inAddress: decodeURIComponent(/stops=([^&]*)/.exec(location.hash)?.[1] ?? '').split(';'), pinA: [Math.round(a.x), Math.round(a.y)],
-      grips: document.querySelectorAll('#stops .grip').length, held: document.activeElement?.className ?? null };
+      grips: document.querySelectorAll('#stops .grip:enabled').length, held: document.activeElement?.className ?? null };
   });
   await page.locator('#stops').scrollIntoViewIfNeeded();      // the steps of the route had pushed the stops out of sight
   const inOrder = await order();
@@ -347,19 +364,37 @@ try {
   await page.hover('#search');
   print('Stops in another order', { inOrder, lifted, reordered, putBack });
   const [village, glacier] = route.stops;
-  expect(inOrder.grips === 3 && lifted === 'aside,held,still', 'a stop is dragged by its grip, and the row above makes room');
-  expect(reordered.listed.join('|') === `A ${glacier}|B ${village}|C ${village}` && reordered.parts[0] === `${glacier} to ${village}`
-    && reordered.result !== inOrder.result, 'let go, it is the start, and the route is found again');
-  expect(reordered.inAddress.join(';') === [inOrder.inAddress[1], inOrder.inAddress[0], inOrder.inAddress[2]].join(';')
+  // the way back is no stop to drag, or to drag another past: it stays the last row
+  expect(inOrder.grips === 2 && lifted === 'aside,held,still', 'a stop is dragged by its grip, and the row above makes room');
+  // it is a round trip still, now from the glacier: down to the village and back up
+  expect(reordered.listed.join('|') === `A ${glacier}|B ${village}|A Back to the start` && reordered.parts.join('|') === `${glacier} to ${village}|${village} back to ${glacier}`,
+    'let go, it is the start, the way back leads to it, and the route is found again');
+  expect(reordered.inAddress.join(';') === [inOrder.inAddress[1], inOrder.inAddress[0], inOrder.inAddress[1]].join(';')
     && reordered.pinA.join() !== inOrder.pinA.join(), 'the address and the pins on the map follow');
   expect(putBack.listed.join('|') === inOrder.listed.join('|') && putBack.result === inOrder.result && putBack.inAddress.join(';') === inOrder.inAddress.join(';')
     && putBack.held === 'grip', 'the arrow keys move a stop too, and keep hold of it');
 
-  // ---- taking the middle stop out leaves no way: lifts only go up
+  // ---- a third stop goes in before the way back; the way back taken out leaves the way there; and a stop can be taken out
+  const taken = {};
+  await page.evaluate(async () => {
+    const [furi] = await skiApp.sql("SELECT lon, lat FROM node WHERE label LIKE '%(top station)' ORDER BY (lon - 7.7306) ** 2 + (lat - 45.9995) ** 2 LIMIT 1");
+    await skiApp.addStop(furi.lon, furi.lat);
+  });
+  taken.added = { ...(await order()), pins: (await rows(page, '.pin')).join(), badge: await page.getAttribute('#tab-route', 'data-count') };
+  await page.locator('#stops li.back .out').click();
+  await page.waitForTimeout(2500);
+  taken.oneWay = { ...(await order()), pins: (await rows(page, '.pin')).join(), badge: await page.getAttribute('#tab-route', 'data-count') };
   await page.locator('#stops li .out').nth(1).click();
-  await page.waitForTimeout(1500);
-  print('Middle stop taken out', { listed: await rows(page, '#stops li span'), result: await text(page, '#route-result') });
-  expect((await page.locator('#stops li').count()) === 2, 'a stop can be taken out');
+  await page.waitForTimeout(2500);
+  taken.without = { ...(await order()), pins: (await rows(page, '.pin')).join() };
+  await page.hover('#search');
+  print('Stops added and taken out', taken);
+  expect(taken.added.listed.length === 4 && taken.added.listed[0] === `A ${village}` && taken.added.listed[1] === `B ${glacier}` && /^C /.test(taken.added.listed[2])
+    && taken.added.listed[3] === 'A Back to the start' && taken.added.pins === 'A,B,C' && taken.added.badge === '3' && taken.added.inAddress.length === 4
+    && taken.added.inAddress[3] === taken.added.inAddress[0], 'a stop added to a round trip goes in before the way back');
+  expect(taken.oneWay.listed.join('|') === taken.added.listed.slice(0, 3).join('|') && taken.oneWay.pins === 'A,B,C' && taken.oneWay.badge === '3' && taken.oneWay.inAddress.length === 3
+    && taken.oneWay.parts.every((part) => !/ back to /.test(part)), 'the way back can be taken out: the route ends at its last stop');
+  expect(taken.without.listed.join('|') === `A ${village}|${taken.added.listed[2].replace(/^C/, 'B')}` && taken.without.pins === 'A,B', 'a stop can be taken out');
 
   // ---- the train: Lauterbrunnen up to Wengen with lifts and blue runs only
   const train = await page.evaluate(async () => {
@@ -498,22 +533,6 @@ try {
   print('Lit at night', lit);
   expect(lit.where === 'downhill AND lit' && lit.drawn > 100 && lit.drawn < 2000 && /lit at night/.test(lit.also ?? ''), 'the chip shows the runs lit at night, and a run says so');
 
-  // ---- SQL console: every example
-  await page.click('#console-toggle');
-  print('Under the console bar', await text(page, '#engine'));
-  const examples = await page.locator('#examples option').count() - 1;
-  for (let i = 0; i < examples; i++) {
-    const label = await page.locator('#examples option').nth(i + 1).innerText();
-    await page.selectOption('#examples', String(i));
-    await page.waitForFunction(() => /\d|failed/.test(document.getElementById('console-status').textContent), null, { timeout: 120_000 });
-    const said = await text(page, '#console-status');
-    const error = await page.locator('#result .error').count() ? await text(page, '#result .error') : null;
-    print(`Console: ${label}`, error ? `${said}: ${error}` : said);
-    expect(!error, `console example "${label}"`);
-    if (label.startsWith('Graph: the largest')) { await page.waitForTimeout(5000); await shot(page, '11-console-networks'); }
-    await page.evaluate(() => { document.getElementById('console-status').textContent = ''; });
-  }
-
   // ---- the address of the route view opens the same view
   const again = await open(address);
   await again.waitForTimeout(8000);
@@ -527,6 +546,31 @@ try {
   expect(restored.area === zermatt.name && restored.run === run.id, 'address restores area and run');
   expect(restored.view === 'route' && (await panel(again)).tab === 'route', 'address restores the tab');
   await shot(again, '12-from-address');
+
+  // ---- the route alone on a phone: the map moves to it, and no stop ends up under the map's own buttons
+  const pocketContext = await browser.newContext({ ...devices['iPhone 14'], serviceWorkers: 'block' });
+  await standIn(pocketContext);
+  const pocket = await open(`${url}#tab=route&stops=${/stops=([^&]*)/.exec(address)[1]}`, { context: pocketContext });
+  await pocket.waitForFunction(() => !document.getElementById('route-gpx').hidden, null, { timeout: 60_000 });
+  await pocket.evaluate(() => new Promise((done) => (skiApp.map.isMoving() || !skiApp.map.loaded() ? skiApp.map.once('idle', () => done()) : done())));
+  await pocket.waitForTimeout(500);
+  const inPocket = await pocket.evaluate(() => {
+    const box = (element) => { const r = element.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom].map(Math.round); };
+    const meet = ([l, t, r, b], [L, T, R, B]) => l < R && r > L && t < B && b > T;
+    const map = box(document.getElementById('map'));
+    const pins = [...document.querySelectorAll('.pin')].map((pin) => ({ letter: pin.textContent, at: box(pin) }));
+    const buttons = [...document.querySelectorAll('#map .maplibregl-ctrl, #map .map-card')].map(box).filter(([l, t, r, b]) => r > l && b > t);
+    return { map: map.join(), pins: pins.map((pin) => `${pin.letter} ${pin.at.join()}`), buttons: buttons.map((button) => button.join()),
+      under: pins.filter((pin) => buttons.some((button) => meet(pin.at, button))).map((pin) => pin.letter),
+      cut: pins.filter(({ at: [l, t, r, b] }) => l < map[0] || t < map[1] || r > map[2] || b > map[3]).map((pin) => pin.letter),
+      listed: [...document.querySelectorAll('#stops li')].map((li) => `${li.querySelector('b').textContent} ${li.querySelector('span').textContent}`) };
+  });
+  await shot(pocket, '12b-route-on-a-phone');
+  await pocketContext.close();
+  print('The route on a phone', inPocket);
+  expect(inPocket.pins.length === 2 && inPocket.buttons.length >= 4 && !inPocket.under.length && !inPocket.cut.length,
+    `on a phone the map shows the route with its stops clear of the map's own buttons (${inPocket.pins.join(' | ')})`);
+  expect(inPocket.listed.join('|') === `A ${route.stops[0]}|B ${route.stops[1]}|A Back to the start`, 'and the list reads as on a desk');
 
   // ---- a link made before routes had more than two ends, before the tabs, with the colouring that is gone
   const old = await open(address.replace(/stops=([^&]*?)%3B[^&]*%3B([^&]*)/, 'from=$1&to=$2').replace(/&?tab=[a-z]+/, '') + '&mode=frost');
@@ -726,7 +770,7 @@ try {
     const said = new Set();
     const line = document.getElementById('status');
     new MutationObserver(() => { if (line.textContent) said.add(line.textContent); }).observe(line, { childList: true, characterData: true, subtree: true });
-    // a colouring by stretch, a run's profile, the trails, a stop, a query: each has to wait for its table
+    // a colouring by stretch, a run's profile, the trails, a stop: each has to wait for its table
     await skiApp.setColouring('steepness');
     const stretches = await drawn('segments');
     const [run] = await skiApp.sql("SELECT id FROM runs WHERE downhill AND ski_area ILIKE '%Zermatt%' ORDER BY length_m DESC LIMIT 1");
@@ -738,9 +782,7 @@ try {
     await skiApp.setColouring('difficulty');
     await skiApp.addStop(7.742827, 46.014693);              // the Matterhorn Express in Zermatt
     const stop = skiApp.state.stops[0]?.label;
-    document.getElementById('sql').value = 'SELECT kind, count(*) AS hops FROM hop GROUP BY 1';
-    const query = await skiApp.sqlConsole.execute();
-    return { atFirstPicture, said: [...said], stretches, chart, profileRows, trailsShown, trails, stop, query,
+    return { atFirstPicture, said: [...said], stretches, chart, profileRows, trailsShown, trails, stop,
       lateTablesNow: (await skiApp.sql(`SELECT count(*) AS n FROM duckdb_tables() WHERE table_name IN ${late}`))[0].n };
   });
   await hurried.waitForFunction(() => skiApp.settled, null, { timeout: 180_000 });
@@ -751,7 +793,7 @@ try {
   expect(early.said.some((line) => /^Reading /.test(line)), 'the page says what it is waiting for');
   expect(early.stretches > 20000 && early.chart === 1 && early.profileRows > 50, 'a colouring by stretch and a profile wait for their tables');
   expect(early.trailsShown && early.trails > 3000, 'the trails wait for the other runs');
-  expect(early.stop === 'Matterhorn Express 1 (bottom station)' && early.query?.rows === 4 && early.lateTablesNow === 4, 'a stop and a query wait for theirs');
+  expect(early.stop === 'Matterhorn Express 1 (bottom station)' && early.lateTablesNow === 4, 'a stop waits for the lifts and runs to be linked up');
   expect((await content(hurried, '#status')) === '', 'no status line is left behind');
   await hurried.close();
 
@@ -763,7 +805,7 @@ try {
   await firstVisit.close();
   const secondVisit = await open(url, { context: visitor });
   const second = await secondVisit.evaluate(async () => ({
-    kept: Object.values(skiApp.arrived).filter((f) => f.kept).length, said: document.getElementById('engine').textContent.match(/[\d.]+ MB of data[^·.]*/)?.[0],
+    kept: Object.values(skiApp.arrived).filter((f) => f.kept).length, said: skiApp.facts().join(' · ').match(/[\d.]+ MB of data[^·.]*/)?.[0],
     held: (await (await caches.open('ski-data')).keys()).length,
     drawn: (await skiApp.map.getSource('runs').getData()).features.length,
   }));

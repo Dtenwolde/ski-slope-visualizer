@@ -17,10 +17,9 @@ import { wireNetwork, refresh, setColouring, setShow, shows } from './network.js
 import { wireRoutes, drawRoutes, showRoute, closeRoute, pickStage, setWay, cardGpx } from './routes-view.js';
 import { wirePlan, setPicking, startGraph, restorePlan, updatePlan, shownPlan, setTier, findRounds, turnRound,
   addStop, placeStop, removeStop, moveStop, clearPlan, startFromHere, gpx } from './plan.js';
-import { examples } from './examples.js';
 import { find } from './search.js';
 import { pointer } from './pointer.js';
-import { views, LAYERS, tables } from './panel.js';
+import { views, LAYERS } from './panel.js';
 import { openWider, needCells, keepCells } from './wider.js';
 import { readyGraph } from './routing.js';
 
@@ -127,17 +126,15 @@ export function routesMode(values) {
       views: views(),
       layers: LAYERS,
       credits: config.credits,
-      tables: tables(),
     },
+    // what the mode fetches besides its lines: the forecast, and for getting there and back (transit.js) the stops and the timetable
     credits: ['<a href="https://open-meteo.com/" title="Forecast">Open-Meteo</a> (CC BY 4.0)',
-      '<a href="https://www.bav.admin.ch/" title="Stops of public transport">Federal Office of Transport</a>'],
-    examples: examples(),
+      '<a href="https://www.bav.admin.ch/" title="Stops of public transport">Federal Office of Transport</a>',
+      '<a href="https://opentransportdata.swiss/" title="Timetable of public transport, by way of transport.opendata.ch">opentransportdata.swiss</a>'],
     mount,
     read,
     first,
     rest,
-    // a query in the console may be about any table, and about the graph
-    everything: async () => { await late.everything.need(); if (config.wider) await needCells(); await startGraph(); },
     sync,
     find,
     pointer,

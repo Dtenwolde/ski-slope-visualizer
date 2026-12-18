@@ -35,10 +35,9 @@
 //   timed       the file says how long each stage takes (stage.hours_out, hours_back)
 //   caveat      what a visitor has to know of the network before planning over it, or ''
 //   creator     who a GPX file says made it;  file: the start of a GPX file's name
-//   town        a town on the network, for the SQL console's graph example
 export const config = {};
 const KEYS = ['id', 'title', 'routes', 'search', 'source', 'credits', 'classes', 'technique', 'singleTrails', 'gradient',
-  'colouring', 'categories', 'tiers', 'loops', 'wider', 'trip', 'moving', 'speed', 'timed', 'caveat', 'creator', 'file', 'town'];
+  'colouring', 'categories', 'tiers', 'loops', 'wider', 'trip', 'moving', 'speed', 'timed', 'caveat', 'creator', 'file'];
 
 /** Takes what a mode says of itself. A mode that leaves something out does not start. */
 export function configure(values) {

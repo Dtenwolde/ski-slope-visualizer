@@ -79,8 +79,8 @@ test('the shared part names no mode and no kit, a kit builds on the shared part 
   }
 });
 
-const CONTRACT = ['id', 'title', 'markup', 'credits', 'examples', 'mount', 'first', 'rest', 'everything', 'sync', 'find', 'pointer', 'arrived', 'api'];
-const MARKUP = ['search', 'views', 'layers', 'credits', 'tables'];
+const CONTRACT = ['id', 'title', 'markup', 'credits', 'mount', 'first', 'rest', 'sync', 'find', 'pointer', 'arrived', 'api'];
+const MARKUP = ['search', 'views', 'layers', 'credits'];
 
 /**
  * What a mode's index.js exports by default, as text, and the name it gives itself. It is

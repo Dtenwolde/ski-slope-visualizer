@@ -2,7 +2,7 @@
 //   Open-Meteo    forecast per ski area, at the height of its top and of its base
 //   SLF           today's avalanche bulletin for Switzerland
 // The answers become DuckDB tables (area_weather, avalanche, area_danger), so the rest of
-// the page, and the SQL console, join them like any other table.
+// the page joins them like any other table.
 import { sql, plainSql, tableFromRows } from '../../core/db.js';
 import { OPEN_METEO, ZURICH, getJSON, cached } from '../../core/forecast.js';
 

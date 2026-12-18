@@ -7,6 +7,7 @@ import { fmt, metres, locator, shapeOf } from './util.js';
 import { hover, mark, ACCENT } from './map.js';
 import { lineChart } from './chart.js';
 import { trackPoints, gpxText } from './gpx.js';
+import { isRound, partTitles } from './round.js';
 
 /**
  * The heights along the parts as one chart in `box`. A point on it is a place on the map.
@@ -61,10 +62,10 @@ export function wayGpx({ creator, stops, parts }) {
   const stopHeight = (i) => parts[i]?.heights?.[0]?.[0]?.[1] ?? parts[i - 1]?.heights?.at(-1)?.at(-1)?.[1] ?? null;
   return gpxText({
     creator,
-    name: `${stops[0].label} to ${stops.at(-1).label}`,
+    name: isRound(stops) ? `Round trip from ${stops[0].label}` : `${stops[0].label} to ${stops.at(-1).label}`,
     stops: stops.map((stop, i) => ({ ...stop, height: stopHeight(i) })),
     tracks: parts.map((part, i) => part.found
-      ? { name: `${stops[i].label} to ${stops[i + 1].label}`, points: trackPoints(part.hops, part.heights) }
+      ? { name: partTitles(stops)[i], points: trackPoints(part.hops, part.heights) }
       : null).filter(Boolean),
   });
 }

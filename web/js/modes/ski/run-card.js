@@ -4,6 +4,7 @@ import { sql } from '../../core/db.js';
 import { map, hover, mark, fitTo, CLICK } from '../../core/map.js';
 import { status, firstLine } from '../../core/status.js';
 import { showView } from '../../core/panel.js';
+import { toTop } from '../../core/layout.js';
 import { lineChart } from '../../core/chart.js';
 import { state, sync } from './state.js';
 import { late } from './tables.js';
@@ -18,7 +19,7 @@ export async function showRun(p) {
   $('run-hint').hidden = true;
   $('run-name').textContent = runTitle(p);
   showView('runs');
-  $('view-runs').scrollTop = 0;
+  toTop($('view-runs'));
   const piste = classOf('difficulty', p.colour);
   const frost = { above: 'above the freezing level right now', below: 'below the freezing level right now', crossing: 'crosses the freezing level right now' }[p.frost];
   const facts = [

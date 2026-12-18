@@ -7,6 +7,7 @@ import { showView } from '../../core/panel.js';
 import { initial, cameraGiven } from '../../core/url.js';
 import { download } from '../../core/gpx.js';
 import { stopList } from '../../core/stops.js';
+import { isRound, partTitles } from '../../core/round.js';
 import { savedTrips } from '../../core/saved.js';
 import { wayProfile, wayGpx } from '../../core/way.js';
 import { state, sync } from './state.js';
@@ -78,7 +79,8 @@ function describeRoute() {
   if (!routed) return null;
   const { stops, parts } = routed;
   const legs = parts.filter((part) => part.found).flatMap((part) => part.legs);
-  return { name: `${stops[0].label} to ${stops.at(-1).label}`, about: `${metres(length(legs))}, about ${spell(seconds(legs))}`, kind: 'ski' };
+  return { name: isRound(stops) ? `Round trip from ${stops[0].label}` : `${stops[0].label} to ${stops.at(-1).label}`,
+    about: `${metres(length(legs))}, about ${spell(seconds(legs))}`, kind: 'ski' };
 }
 /** The route that is shown, if there is one: { stops, parts }. */
 export const shownRoute = () => routed;
@@ -198,8 +200,9 @@ export async function updateRoute({ fit = false } = {}) {
 
     // One line per part; its steps open under it. A short route shows them straight away.
     const open = all.length <= 8;
+    const titles = partTitles(stops);          // the last part of a round trip is headed "back to" its start
     steps.replaceChildren(...parts.map((part, i) => {
-      const title = several ? `${stops[i].label} to ${stops[i + 1].label}` : 'Steps';
+      const title = several ? titles[i] : 'Steps';
       if (!part.found) return several ? h('div', { class: 'part' }, h('b', {}, title), h('small', {}, remark(part))) : null;
       const about = [several ? `${metres(length(part.legs))}, about ${spell(seconds(part.legs))}` : null,
         counted(part.legs.length, 'step'), several ? remark(part) : null];
@@ -209,7 +212,7 @@ export async function updateRoute({ fit = false } = {}) {
     }).filter(Boolean));
     if (fit) {
       const box = bounds(shapes.features);
-      if (box) fitTo(box, { padding: 90, maxZoom: 14.5 });
+      if (box) fitTo(box, { padding: 90, maxZoom: 14.5, keep: stops.map((stop) => [stop.lon, stop.lat]) });
     }
     return { parts };
   } catch (error) {

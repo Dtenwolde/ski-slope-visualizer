@@ -3,8 +3,8 @@
 //            passed through untouched; everything else is percent-encoded.
 //   mode=…   the mode the page is in (js/modes.js). Left out for the default one.
 //   the rest what the mode keeps there (writeState) and what the page keeps for itself
-//            whatever the mode, such as the SQL console's query (keep). Of this, only what
-//            means the same in every mode goes along to another one: the basemap.
+//            whatever the mode, such as the basemap (keep). Of this, only what means
+//            the same in every mode goes along to another one.
 
 const isCamera = (part) => part.startsWith('map=');
 const split = (hash) => hash.replace(/^#/, '').split('&').filter(Boolean);

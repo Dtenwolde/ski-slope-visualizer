@@ -1,12 +1,13 @@
 // The plan view: stops on the map, the shortest way through them over the signposted
 // network, its heights and its GPX file.
 import { $, h, fmt, metres, bounds, spell, shapeOf } from '../../core/util.js';
-import { setData, hover, fitTo } from '../../core/map.js';
+import { setData, hover, fitTo, CLICK } from '../../core/map.js';
 import { say, fact, firstLine } from '../../core/status.js';
 import { showView } from '../../core/panel.js';
 import { initial, cameraGiven } from '../../core/url.js';
 import { download } from '../../core/gpx.js';
 import { stopList } from '../../core/stops.js';
+import { isRound, lettersOf, partTitles } from '../../core/round.js';
 import { savedTrips } from '../../core/saved.js';
 import { wayProfile, wayGpx } from '../../core/way.js';
 import { config, pace, tierSteps, tierNamed } from './config.js';
@@ -15,6 +16,7 @@ import { late, routeTitle } from './tables.js';
 import { classOf, splitBar, surfaceBar } from './colourings.js';
 import { buildGraph, nearestStop, findWay, pieceLength } from './routing.js';
 import { findLoops } from './loops.js';
+import { namesOf } from './names.js';
 import { twice } from './loops-rank.js';
 import { showTransit } from './transit.js';
 
@@ -53,8 +55,10 @@ async function link() {
 export const startGraph = () => (linking ??= link());
 
 // ---- The stops: their list, their pins, and the clicks on the map that set them (core/stops.js).
+let roundFromNext = false;      // a round trip was asked for before there was a start: it is found from the start that is set next
 const list = stopList({
   view: 'plan', stops: state.stops,
+  called: (stops) => namesOf(stops).map((name) => name.row),
   nearest: async (lon, lat) => {
     await startGraph();
     if (!state.graph) throw new Error('The network could not be linked up.');
@@ -62,20 +66,23 @@ const list = stopList({
   },
   far: () => `No ${one()} within 500 m of that point.`,
   farFromHere: () => `You are not within 500 m of a ${one()} on this map.`,
-  picking(on) { state.picking = on; },
+  picking(on) {
+    state.picking = on;
+    if (!on) roundFromNext = false;
+  },
   changed: (options) => updatePlan(options),
 });
 // ---- Round trips: found from the start, and leafed through (loops.js). Each is a trip
 // through four stops, start to start, so all else here treats it as any other trip.
 let rounds = null;          // those found last, each as its stops, for as long as one of them is what is planned
-const isRound = (stops) => stops.length > 2 && stops[0].id === stops.at(-1).id;
 const shownRound = () => rounds?.findIndex((round) => round.length === state.stops.length && round.every((stop, i) => stop.id === state.stops[i].id)) ?? -1;
 /** The controls for round trips, as the stops are now. `parts`: the ways of what is planned, once they are found. */
 function drawRounds(parts = []) {
   if (!config.loops) return;
   const stops = state.stops;
-  $('loop').hidden = !state.graph || !(stops.length === 1 || isRound(stops));
-  $('loop-label').textContent = stops.length === 1 ? 'Or a round trip from here, of about' : 'A round trip from A, of about';
+  // offered before there is a start, from the start, and beside a round trip: not beside a way from one place to another
+  $('loop').hidden = stops.length > 1 && !isRound(stops);
+  $('loop-label').textContent = ['Or a round trip from the start, of about', 'Or a round trip from here, of about'][stops.length] ?? 'A round trip from A, of about';
   const shown = shownRound();
   if (shown < 0) rounds = null;         // the stops were changed by hand: what was found no longer leads anywhere
   $('loop-nav').hidden = !rounds;
@@ -85,12 +92,23 @@ function drawRounds(parts = []) {
   $('loop-before').disabled = $('loop-next').disabled = rounds.length < 2;
 }
 
-/** Looks for round trips from the start of about so many hours, and shows the best of them. Gives what loops.js found. */
+/**
+ * Looks for round trips from the start of about so many hours, and shows the best of them.
+ * Gives what loops.js found. Without a start yet, the next click on the map sets it, and
+ * the round trips are looked for from there.
+ */
 export async function findRounds(hours = Number($('loop-hours').value)) {
   const [start] = state.stops;
-  if (!config.loops || !start || !state.graph) return null;
+  if (!config.loops) return null;
   const result = $('route-result'), button = $('loop-find');
   $('loop-hours').value = hours;
+  if (!start) {
+    roundFromNext = true;
+    await list.setPicking(true);
+    result.textContent = `${CLICK} the map where the round trip should start.`;
+    return null;
+  }
+  if (!state.graph) return null;
   button.disabled = true;
   result.textContent = 'Looking for round trips…';
   try {
@@ -136,7 +154,6 @@ function legItem(leg) {
     legTitle(leg), ' ', h('small', {}, [metres(leg.length_m), rise(leg), spell(leg.seconds)].filter(Boolean).join(', ')));
 }
 const total = (legs, key) => legs.reduce((sum, leg) => sum + leg[key], 0);
-const letter = (i) => String.fromCharCode(65 + i);          // the stops' letters, as their pins have them
 
 let planned = null;       // the ride or hike on the map, { stops, parts }, for the GPX file
 let saved = null;         // the trips kept on this device, and the button that keeps this one (core/saved.js)
@@ -150,8 +167,9 @@ function describeTrip() {
 }
 /** What is planned and shown, if there is anything: { stops, parts }. */
 export const shownPlan = () => planned;
-/** What is planned as GPX: a waypoint per stop and a track per part (core/way.js). */
-export const gpx = () => planned && wayGpx({ creator: config.creator, ...planned });
+/** What is planned as GPX: a waypoint per stop and a track per part (core/way.js), the stops called as they are told without the list. */
+export const gpx = () => planned && wayGpx({ creator: config.creator, parts: planned.parts,
+  stops: planned.stops.map((stop, i, all) => ({ ...stop, label: namesOf(all)[i].alone })) });
 
 /** With two stops or more: the way through them, part by part. */
 export async function updatePlan({ fit = false } = {}) {
@@ -175,7 +193,15 @@ export async function updatePlan({ fit = false } = {}) {
   showTransit($('route-transit'), null);
   if (!stops.length) { result.textContent = ''; return null; }
   if (!state.graph) { result.textContent = 'The network is still being linked up…'; return null; }
-  if (stops.length === 1) { result.textContent = `Add an end for a ${config.trip}${config.loops ? ', or ask for a round trip' : ''}.`; return null; }
+  if (stops.length === 1) {
+    if (roundFromNext) {                 // the start of the round trip that was asked for
+      roundFromNext = false;
+      await findRounds();
+      return null;
+    }
+    result.textContent = `Add an end for a ${config.trip}${config.loops ? ', or ask for a round trip' : ''}.`;
+    return null;
+  }
   try {
     const started = performance.now();
     const parts = [];
@@ -194,8 +220,8 @@ export async function updatePlan({ fit = false } = {}) {
         config.categories && hop.category ? classOf('trail', hop.category).label.toLowerCase() : null,
         classOf('surface', hop.kind).label.toLowerCase(),
         hop.routes.length ? routeTitle(Math.min(...hop.routes)) : null].filter(Boolean).join(', '),
-      // through several stops: each part under the letters of its two ends
-      label: (part) => `${letter(parts.indexOf(part))}–${letter(parts.indexOf(part) + 1)}`,
+      // through several stops: each part under the letters of its two ends, the last of a round trip back at A
+      label: (part) => lettersOf(stops).slice(parts.indexOf(part)).slice(0, 2).join('–'),
     });
     if (found.length) planned = { stops: [...stops], parts };
     saved?.draw();
@@ -242,8 +268,9 @@ export async function updatePlan({ fit = false } = {}) {
 
     // One line per part; its steps open under it. A short way shows them straight away.
     const open = all.length <= 8;
+    const titles = partTitles(stops, namesOf(stops).map((name) => name.short));
     steps.replaceChildren(...parts.map((part, i) => {
-      const title = several ? `${stops[i].label} to ${stops[i + 1].label}` : 'Steps';
+      const title = several ? titles[i] : 'Steps';
       if (!part.found) return several ? h('div', { class: 'part' }, h('b', {}, title), h('small', {}, remark(part))) : null;
       const about = [several ? `${metres(total(part.legs, 'length_m'))}, about ${spell(total(part.legs, 'seconds'))}` : null,
         `${part.legs.length} ${part.legs.length === 1 ? 'step' : 'steps'}`,
@@ -254,7 +281,7 @@ export async function updatePlan({ fit = false } = {}) {
     }).filter(Boolean));
     if (fit) {
       const box = bounds(features);
-      if (box) fitTo(box, { padding: 90, maxZoom: 14.5 });
+      if (box) fitTo(box, { padding: 90, maxZoom: 14.5, keep: stops.map((stop) => [stop.lon, stop.lat]) });
     }
     return { parts };
   } catch (error) {
@@ -284,7 +311,7 @@ export async function restorePlan() {
 
 /** The controls of the plan view, once its markup is in the page. */
 export function wirePlan() {
-  $('route-note').textContent = `The shortest way over ${config.tiers ? 'the trails you accept' : over()}. Times are rough: ${pace()}, no breaks.`;
+  $('route-note').lastElementChild.textContent = `The shortest way over ${config.tiers ? 'the trails you accept' : over()}. Its time is counted at ${pace()}.`;
   if (config.tiers) {
     // What a trip may take: the address says it where it is not the usual.
     state.tier = tierNamed(initial.tier);
@@ -298,6 +325,7 @@ export function wirePlan() {
     $('loop-find').addEventListener('click', () => findRounds());
     $('loop-before').addEventListener('click', () => turnRound(-1));
     $('loop-next').addEventListener('click', () => turnRound(1));
+    drawRounds();
   }
   $('route-gpx').addEventListener('click', () => {
     const text = gpx();

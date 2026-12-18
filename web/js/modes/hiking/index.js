@@ -57,7 +57,8 @@ export default routesMode({
     piece: 100,
     one: 'signposted trail',
     over: 'every signposted hiking trail',
-    source: '<a href="https://www.swisstopo.admin.ch/en/landscape-model-swisstlm3d" title="swissTLM3D hiking trails, from data.geo.admin.ch">swisstopo</a>',
+    // by the name of the data set: whose it is the base map says already, "© swisstopo", and the ⓘ says a name once
+    source: '<a href="https://www.swisstopo.admin.ch/en/landscape-model-swisstlm3d" title="swisstopo\'s hiking trails, from data.geo.admin.ch">swissTLM3D</a>',
   },
   trip: 'hike',
   moving: 'walking',
@@ -67,5 +68,4 @@ export default routesMode({
   caveat: '',
   creator: 'Swiss hiking routes',
   file: 'hiking',
-  town: 'Engelberg',
 });

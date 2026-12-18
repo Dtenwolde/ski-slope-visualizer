@@ -1,6 +1,7 @@
 // What a mode of signposted routes puts into the page (core/panel.js). Markup only: the
 // modules of the views fill it and wire it up. The plan view carries the ids that
 // core/stops.js works with.
+import { CLICK } from '../../core/map.js';
 import { config } from './config.js';
 
 const gradeHeads = () => `<th data-sort="fitness" title="How fit one has to be: easy, medium or hard">Fitness</th>${
@@ -21,7 +22,7 @@ const routes = () => `<p id="map-keys" class="keys" hidden></p>
     </tr></thead>
     <tbody></tbody>
   </table>
-  <p class="note"><span id="routes-count"></span> Climb in metres, in the direction the route is described. Click a route for its stages, its heights and the weather along it.</p>
+  <p class="note"><span id="routes-count"></span> Climb in metres, in the direction the route is described. ${CLICK} a route for its stages, its heights and the weather along it.</p>
 </div>
 
 <div id="card" hidden>
@@ -33,6 +34,15 @@ const routes = () => `<p id="map-keys" class="keys" hidden></p>
   </div>
   <p id="card-status" class="note" role="status" hidden></p>
   <dl id="card-facts"></dl>
+  <div id="card-actions" class="actions">
+    <button id="card-gpx" type="button" hidden title="As a GPX track, for a GPS device or a map app">Download GPX</button>
+  </div>
+  <h3>Heights and surface</h3>
+  <p id="card-shown" class="note" hidden></p>
+  <div id="card-bar" class="split" role="img"></div>
+  <p id="card-keys" class="keys"></p>
+  <div id="card-chart" class="chart"></div>
+  <p id="card-loop" class="note" hidden>A round trip: shown from the town it is named after where that lies on it, else from its lowest point.</p>
   <div id="card-stages-box" hidden>
     <h3>Stages</h3>
     <table id="card-stages" class="list">
@@ -41,14 +51,9 @@ const routes = () => `<p id="map-keys" class="keys" hidden></p>
         gradeHeads().replaceAll(/ data-sort="\w+"/g, '')}</tr></thead>
       <tbody></tbody>
     </table>
-    <p class="note">Click a stage for its heights, its forecast and its GPX file; click it again for the whole route.</p>
+    <button id="card-stages-all" type="button" aria-controls="card-stages" aria-expanded="false" hidden></button>
+    <p class="note">${CLICK} a stage: the GPX file and the heights above, and the weather below, are then that stage's. ${CLICK} it again for the whole route.</p>
   </div>
-  <h3>Heights and surface</h3>
-  <p id="card-shown" class="note" hidden></p>
-  <div id="card-bar" class="split" role="img"></div>
-  <p id="card-keys" class="keys"></p>
-  <div id="card-chart" class="chart"></div>
-  <p id="card-loop" class="note" hidden>A round trip: shown from the town it is named after where that lies on it, else from its lowest point.</p>
   <h3>Weather</h3>
   <p id="outlook-note" class="note"></p>
   <table id="outlook" hidden>
@@ -56,9 +61,6 @@ const routes = () => `<p id="map-keys" class="keys" hidden></p>
     <tbody></tbody>
   </table>
   <div id="card-transit" class="transit" hidden></div>
-  <div id="card-actions" class="actions">
-    <button id="card-gpx" type="button" hidden title="As a GPX track, for a GPS device or a map app">Download GPX</button>
-  </div>
 </div>`;
 
 const network = () => `<div class="field"><span id="colouring-label">Colour the network by</span>
@@ -68,17 +70,18 @@ const network = () => `<div class="field"><span id="colouring-label">Colour the 
 ${config.wider ? '<p class="note" id="stats-of"></p>' : ''}
 <table id="stats"><thead><tr></tr></thead><tbody></tbody><tfoot></tfoot></table>
 <p class="note" id="colouring-note"></p>
-<p class="note">Click a stretch on the map for the route on it. Where routes share a stretch, click again for the next one.</p>`;
+<p class="note">${CLICK} a stretch on the map for the route on it. Where routes share a stretch, ${CLICK.toLowerCase()} again for the next one.</p>`;
 
 const plan = () => `<p class="note">${config.wider
   ? `From one point to another, through as many stops as you like, over ${config.wider.over}: along the numbered routes and away from them.`
   : 'From one point on the network to another, through as many stops as you like, along the routes as they are signposted.'}${
+  config.loops ? ' Or a round trip: out from a start and back to it, in about the time you choose.' : ''}${
   config.caveat ? ` ${config.caveat}` : ''}</p>
 <ol id="stops"></ol>
 <button id="add-stop" type="button" class="end"><b>A</b><span>Add a start</span></button>
 <button id="from-here" type="button" hidden title="The point on the network nearest to you. Your position stays in this browser.">Start from where I am</button>
 ${config.tiers ? '<label class="field"><span>I accept</span>\n  <select id="tier"></select>\n</label>' : ''}
-${config.loops ? `<div id="loop" class="field" hidden><span id="loop-label"></span>
+${config.loops ? `<div id="loop" class="field"><span id="loop-label"></span>
   <div class="pair"><select id="loop-hours" aria-labelledby="loop-label"></select><button id="loop-find" type="button">Find round trips</button></div>
 </div>
 <div id="loop-nav" class="pager" hidden>
@@ -92,7 +95,7 @@ ${config.loops ? `<div id="loop" class="field" hidden><span id="loop-label"></sp
 ${config.categories ? '<div id="route-cats" class="split" role="img" hidden></div>\n<p id="route-cat-keys" class="keys" hidden></p>\n<p id="route-caution" class="danger" hidden></p>' : ''}
 <div id="route-chart" class="chart" hidden></div>
 <div id="route-steps"></div>
-<p id="route-note" class="note" hidden></p>
+<details id="route-note" class="note" hidden><summary>Times are rough, without breaks.</summary><div></div></details>
 <div id="route-transit" class="transit" hidden></div>
 <div id="route-actions" class="actions">
   <button id="route-gpx" type="button" hidden title="The ${config.trip} as a GPX track, for a GPS device or a map app">Download GPX</button>
@@ -108,8 +111,3 @@ export const views = () => [
 ];
 
 export const LAYERS = '<label class="check"><input type="checkbox" id="layer-places" checked> Places where stages begin and end</label>';
-
-/** What the SQL console says there is to ask. */
-export const tables = () => config.wider
-  ? 'Tables: route, stage, stage_edge, edge, piece, profile, junction, place; of the wider network trail_cell, trail_link, and of the regions read so far trail, trail_piece; stop, unit; transit_stop once public transport has been shown; views: route_shape, trail_profile; property graph: net, over the wider network.'
-  : 'Tables: route, stage, stage_edge, edge, piece, profile, junction, place, stop, unit; transit_stop once public transport has been shown; view: route_shape; property graph: net.';

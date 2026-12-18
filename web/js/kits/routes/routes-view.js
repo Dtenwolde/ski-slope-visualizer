@@ -1,10 +1,11 @@
-// The routes: the table of them, and one route's card with its stages, its heights, the
-// forecast along it and its GPX file.
+// The routes: the table of them, and one route's card with its GPX file, its heights, its
+// stages and the forecast along it.
 import { $, h, fmt, degrees, collection, bounds, spell, when, shapeOf } from '../../core/util.js';
 import { sql, plainSql } from '../../core/db.js';
 import { setData, hover, fitTo, badge } from '../../core/map.js';
 import { firstLine } from '../../core/status.js';
 import { showView } from '../../core/panel.js';
+import { toTop } from '../../core/layout.js';
 import { sky } from '../../core/forecast.js';
 import { download } from '../../core/gpx.js';
 import { wayProfile, wayGpx } from '../../core/way.js';
@@ -68,6 +69,10 @@ export async function drawRoutes() {
 
 // ---- The card of one route.
 let card = null;        // what the card shows: { route, back, stages, parts }
+// A table of more than FOLD.over stages lists the first FOLD.first of them and the one that is picked, and the rest
+// when asked: under twenty stages the weather and public transport would lie two screens further down.
+const FOLD = { over: 8, first: 5 };
+let unfolded = false;   // the card's table of stages was asked for in full
 
 /** The stages of a route in the order they follow each other, each as it reads in that direction. */
 async function stagesOf(route, back) {
@@ -108,11 +113,11 @@ function drawStages() {
   const { stages } = card;
   $('card-stages-box').hidden = stages.length < 2;
   $('card-stages').tBodies[0].replaceChildren(...stages.map((stage) => {
-    const pick = () => pickStage(stage.nr);
+    const pick = (event) => pickStage(stage.nr, { keep: event.currentTarget });
     const part = card.parts.find((p) => p.stage.id === stage.id);
     const show = () => part?.found && hover(lines(part.hops));
     return h('tr', { tabindex: 0, 'data-nr': stage.nr, 'aria-selected': String(state.stage === stage.nr), onclick: pick,
-                     onkeydown: (event) => { if (event.key === 'Enter') pick(); },
+                     onkeydown: (event) => { if (event.key === 'Enter') pick(event); },
                      onmouseenter: show, onmouseleave: () => hover(), onfocus: show, onblur: () => hover() },
       h('td', { class: 'name', title: stageTitle(stage) }, h('b', {}, String(stage.nr)), ' ', stage.from === stage.to ? stage.from : `${stage.from} – ${stage.to}`),
       h('td', {}, fmt(stage.km)),
@@ -121,6 +126,16 @@ function drawStages() {
       config.timed ? h('td', {}, spell(took(stage))) : null,
       ...grades(stage));
   }));
+}
+
+/** Folds a long table of stages, or opens it: the stage that is picked is listed either way, so that its mark is seen. */
+function foldStages() {
+  const rows = [...$('card-stages').tBodies[0].rows], long = rows.length > FOLD.over;
+  rows.forEach((row, n) => { row.hidden = long && !unfolded && n >= FOLD.first && row.getAttribute('aria-selected') !== 'true'; });
+  const all = $('card-stages-all');
+  all.hidden = !long;
+  all.setAttribute('aria-expanded', String(unfolded));
+  all.textContent = unfolded ? 'Fewer stages' : `All ${rows.length} stages`;
 }
 
 // ---- The stages of the card's route on the map, so that they tell apart before one is picked.
@@ -142,12 +157,16 @@ function drawStagesOnMap() {
     onClick: () => pickStage(part.stage.nr) }));
 }
 
-/** What depends on which stage is picked: the route on the map, the bar, the chart, the forecast, the GPX button. */
+/**
+ * What depends on which stage is picked: the route on the map, the GPX button, the bar, the chart, the table's
+ * mark, the forecast. All of it but the forecast is drawn before this first waits (pickStage counts on that).
+ */
 async function drawShown({ fit = false } = {}) {
   const { route, back } = card;
   const parts = shownParts();
   const picked = state.stage == null ? null : parts[0]?.stage;
   for (const row of $('card-stages').tBodies[0].rows) row.setAttribute('aria-selected', String(row.dataset.nr === String(state.stage)));
+  foldStages();
 
   // On the map the route stands out already (spotlight); a stage that is picked out gets a band of its own.
   const features = picked ? lines(parts[0].hops) : [];
@@ -245,13 +264,14 @@ export async function showRoute(id, { fit = true, stage = null, back = false } =
   state.back = back && !route.one_way;
   state.stage = stage;
   card = null;
+  unfolded = false;
   spotlight(route.id);
   setData('chosen');
   drawStagesOnMap();
   $('route-list').hidden = true;
   $('card').hidden = false;
   showView('routes');
-  $('view-routes').scrollTop = 0;
+  toTop($('view-routes'));
   for (const box of ['card-facts', 'card-chart', 'card-bar', 'card-keys']) $(box).replaceChildren();
   $('card-stages-box').hidden = $('outlook').hidden = $('card-gpx').hidden = $('card-shown').hidden = $('card-loop').hidden = true;
   $('outlook-note').textContent = '';
@@ -261,12 +281,19 @@ export async function showRoute(id, { fit = true, stage = null, back = false } =
   return true;
 }
 
-/** Picks a stage of the open route out, or with the stage that is picked already, shows the whole route again. */
-export async function pickStage(nr) {
+/**
+ * Picks a stage of the open route out, or with the stage that is picked already, shows the whole route again.
+ * `keep`: the row of the table that was clicked. The stage's own line comes and goes above the table, with the
+ * chart, and the row stays where it is on the screen, under the pointer, for the click that lets the stage go again.
+ */
+export async function pickStage(nr, { keep = null } = {}) {
   if (!card) return;
   state.stage = state.stage === nr ? null : nr;
   sync();
-  await drawShown({ fit: true });
+  const top = keep?.getBoundingClientRect().top;
+  const drawn = drawShown({ fit: true });
+  if (keep && !keep.hidden) $('view-routes').scrollTop += keep.getBoundingClientRect().top - top;   // let go, a row may be folded away
+  await drawn;
 }
 
 /** The way out or the way back of the open route. */
@@ -313,6 +340,11 @@ export function wireRoutes() {
   }
   $('card-close').addEventListener('click', closeRoute);
   for (const button of $('card-ways').children) button.addEventListener('click', () => setWay(button.dataset.way === 'back'));
+  $('card-stages-all').addEventListener('click', (event) => {
+    unfolded = !unfolded;
+    foldStages();
+    if (!unfolded) event.currentTarget.scrollIntoView({ block: 'nearest' });    // the table has shrunk away from under it
+  });
   $('card-gpx').addEventListener('click', () => {
     const text = cardGpx();
     if (text) download(text, `${config.file}-${state.route.id}${state.stage == null ? '' : `-stage-${state.stage}`}${state.back ? '-back' : ''}.gpx`);

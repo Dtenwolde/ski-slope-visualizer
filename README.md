@@ -53,14 +53,12 @@ signposted hiking trail of the country.
   connection, with the runs, the lifts, the last forecast and the map of the places you
   have looked at before; in the hiking mode with the trails of the valleys you have
   looked at, and hikes can be planned there. To be sure of a valley, keep it before you
-  go: "Keep this area offline", behind "Layers", fetches the map of what is in view down
-  to its finest level, with the aerial photos or the national map if one of them is
-  chosen, and in the hiking mode the trails. It says how many megabytes that takes
-  before it starts: some 10 MB for a village, 35 MB for a valley on a phone, 50 to 90 MB
-  for one on a large screen. An area kept this way stays until you drop it, whatever you
-  look at afterwards.
-- **SQL console**: every number and shape on the page comes out of a SQL query that runs
-  in the browser, and the console runs your own on the same tables.
+  go: "Keep this area offline", under "Offline" on the map, fetches the map of what is in
+  view down to its finest level, with the aerial photos or the national map if one of
+  them is chosen, and in the hiking mode the trails. It says how many megabytes that
+  takes before it starts: some 10 MB for a village, 35 MB for a valley on a phone, 50 to
+  90 MB for one on a large screen. An area kept this way stays until you drop it,
+  whatever you look at afterwards; the areas kept are listed there too.
 
 ## How it works
 
@@ -121,6 +119,12 @@ SchweizMobil files, which change a few times a year, and swisstopo's trails, whi
 out once a year, are downloaded once a month and kept in the workflow's cache in
 between, the stops of public transport, which come out every week, once a week.
 
+Every number and shape on the page comes out of a SQL query that DuckDB runs in the tab.
+The page says no more of that than "Made with DuckDB" beside its credits: it is for
+whoever is out on the mountain. In the browser's console,
+`await skiApp.sql('FROM runs LIMIT 5')` asks the same tables, and `skiApp.facts()` lists
+what the engine read, how long its queries took and how a way was found.
+
 ## How the page is put together
 
 The page opens in one **mode**: what the map is for. There are four: skiing, cycling,
@@ -132,7 +136,7 @@ skiing), and the switch above the tabs opens another on the same part of the map
 |---|---|
 | `web/js/main.js` | Starts the page: picks the mode, starts DuckDB and the map, hands over to the mode |
 | `web/js/modes.js` | The list of modes, and what a mode has to offer the page |
-| `web/js/core/` | The same in every mode: DuckDB, the data files and their cache, the map, its basemaps and its terrain, the panel and its tabs, search box, pointer, SQL console, charts, sun, GPX, the address, use without a connection |
+| `web/js/core/` | The same in every mode: DuckDB, the data files and their cache, the map, its basemaps and its terrain, the panel and its tabs, search box, pointer, charts, sun, GPX, the address, use without a connection |
 | `web/js/modes/ski/` | The ski mode: its tables, layers, colourings, views (areas, runs, route), weather and routing |
 | `web/js/kits/routes/` | What modes of one kind share. This kit is a whole mode of signposted routes: its tables, layers, colourings, views (routes, network, plan) and routing; and, for a mode that has one, a wider network of every signposted way, read region by region (`wider.js`) |
 | `web/js/modes/cycling/`, `web/js/modes/mtb/`, `web/js/modes/hiking/` | Three modes made with that kit: one file each, which says what is particular to it (its words, its classes of route, gradient classes, how fast one gets on; for hiking also the categories of trail and its wider network) |
@@ -223,8 +227,8 @@ The walk-throughs (`tests/walk/`) open the page in headless Chrome and check wha
 visitor would see:
 
 ```sh
-npm run smoke      # ski, desktop: every tab, colouring, route and console example, and the switch between modes
-npm run routes     # cycling, mountain bike and hiking: the list, a route's card, the network, every trail close in, a planned ride or hike, the console, public transport, a phone
+npm run smoke      # ski, desktop: every tab, colouring and route, and the switch between modes
+npm run routes     # cycling, mountain bike and hiking: the list, a route's card, the network, every trail close in, a planned ride or hike, public transport, a phone
 npm run phone      # ski at phone and tablet sizes, with taps
 npm run offline    # a visit with a connection, then one without, in three modes; two areas kept on purpose, which looking elsewhere does not push out
 npm run startup    # how the page starts: the first picture before the spatial extension, each part of the engine fetched once, return visits and deploys
@@ -249,7 +253,9 @@ hikes are planned over.
 
 ## Data and licences
 
-The code is under the [MIT licence](LICENSE). The data is not mine and keeps its own terms:
+The code is under the [MIT licence](LICENSE). DuckDB is a trademark of the DuckDB
+Foundation; its logo on the page is the one from its [design page](https://duckdb.org/design/),
+unaltered. The data is not mine and keeps its own terms:
 
 | Data | Source | Licence |
 |---|---|---|
