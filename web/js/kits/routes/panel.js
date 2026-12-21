@@ -56,8 +56,8 @@ const routes = () => `<p id="map-keys" class="keys" hidden></p>
   </div>
   <h3>Weather</h3>
   <p id="outlook-note" class="note"></p>
-  <table id="outlook" hidden>
-    <thead><tr><th>Day</th><th>Sky</th><th title="Rain or snow over the day in mm, at the wetter of the two places">mm</th><th title="Lowest and highest temperature at the start">Start</th><th title="Lowest and highest temperature at the highest point">Top</th><th title="Strongest gust of the day at either place, km/h">Gusts</th></tr></thead>
+  <table id="outlook" class="days" hidden>
+    <thead><tr><th>Day</th><th title="Rain or snow over the day in mm, at the wetter of the two places">mm</th><th title="Lowest and highest temperature at the start">Start °C</th><th title="Lowest and highest temperature at the highest point">Top °C</th><th title="Strongest gust of the day at either place, km/h">Gusts</th></tr></thead>
     <tbody></tbody>
   </table>
   <div id="card-transit" class="transit" hidden></div>

@@ -4,6 +4,9 @@
 //   const { pressed, small, tiny } = await page.evaluate(sizes);
 //
 // It runs in the page, on the view that is shown, and leaves the panel scrolled to its top.
+// And what could be moved sideways there, which nothing should:
+//
+//   const wide = await page.evaluate(sideways);      // [] where all is well
 
 /**
  * pressed: how many things there are to press in the panel, the bar above it included; of a list, its first ten rows
@@ -44,4 +47,27 @@ export const sizes = async () => {
     tiny.set(kind, (tiny.get(kind) ?? 0) + node.textContent.trim().split(/\s+/).length);
   }
   return { pressed: things.length, small, tiny: [...tiny].map(([kind, words]) => `${kind}: ${words}`) };
+};
+
+/**
+ * What is wider than its place, or lets itself be moved sideways: the page, the panel, the
+ * view that is shown, and whatever in the panel scrolls sideways by itself. Each as
+ * "what: so many px wider, moved so many px"; nothing where all is well.
+ */
+export const sideways = async () => {
+  const frame = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  const panel = document.getElementById('panel'), view = panel.querySelector('.view:not([hidden])');
+  const inside = [...panel.querySelectorAll('*')].filter((el) => el !== view && el.getClientRects().length && el.scrollWidth > el.clientWidth + 1
+    && ['auto', 'scroll'].includes(getComputedStyle(el).overflowX));
+  const out = [];
+  for (const [name, box] of [['the page', document.documentElement], ['the panel', panel], ['the view', view],
+    ...inside.map((el) => [`${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}`, el])]) {
+    const wider = box.scrollWidth - box.clientWidth;
+    box.scrollLeft = 40;
+    await frame();
+    const moved = Math.round(box.scrollLeft);
+    box.scrollLeft = 0;
+    if (wider > 0 || moved) out.push(`${name}: ${wider} px wider, moved ${moved} px`);
+  }
+  return out;
 };

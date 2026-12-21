@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { chromium, devices } from 'playwright-core';
 import { serve } from '../../scripts/serve.mjs';
 import { standIn } from './forecast.mjs';
-import { sizes } from './sizes.mjs';
+import { sizes, sideways } from './sizes.mjs';
 
 const [address, shots = 'out'] = process.argv.slice(2);
 await mkdir(shots, { recursive: true });
@@ -323,6 +323,29 @@ try {
     expect(!seen.small.length && !seen.tiny.length, `${device}: what is pressed is big enough for a finger, what is read for the eye`);
     await shot(other, name);
     await other.context().close();
+  }
+
+  // ---- the narrowest phone there is (320 px), and a phone on its side, whose panel is about as narrow: nothing in
+  // the panel is wider than it, and neither the panel nor the page moves sideways. An area's card, with its
+  // forecast, is the widest thing there is.
+  for (const [device, name] of [['iPhone SE', 'phone-10-narrowest'], ['iPhone 14 landscape', 'phone-11-on-its-side-area']]) {
+    const narrow = await open(device);
+    const seen = { panel: (await layout(narrow)).panel[2], list: await narrow.evaluate(sideways) };
+    await narrow.locator('#areas tbody tr', { hasText: 'Zermatt' }).first().tap();
+    await narrow.waitForFunction(() => document.querySelectorAll('#forecast tbody tr').length === 5, null, { timeout: 60_000 });
+    await narrow.waitForTimeout(1500);
+    seen.card = await narrow.evaluate(sideways);
+    seen.day = await narrow.evaluate(() => { const cell = document.querySelector('#forecast tbody td');
+      return { says: cell.textContent, skyUnder: cell.querySelector('.sky').getBoundingClientRect().top >= cell.querySelector('.day').getBoundingClientRect().bottom - 1 }; });
+    await narrow.evaluate(() => document.getElementById('forecast').scrollIntoView({ block: 'center' }));
+    await shot(narrow, name);
+    await narrow.locator('#tab-runs').tap();
+    seen.runs = await narrow.evaluate(sideways);
+    print(`${device}: sideways`, seen);
+    expect(seen.panel <= 340 && !seen.list.length && !seen.card.length && !seen.runs.length,
+      `${device}: nothing is wider than the panel and nothing moves sideways: the areas, an area's card with its forecast, the runs`);
+    expect(seen.day.skyUnder, `${device}: the sky of a day is written under the day, and the numbers keep their columns`);
+    await narrow.context().close();
   }
 
   if (problems.length) print('Problems in the browser', [...new Set(problems)].join('\n'));

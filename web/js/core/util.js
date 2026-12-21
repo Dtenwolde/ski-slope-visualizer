@@ -7,9 +7,11 @@ export const $ = (id) => document.getElementById(id);
 export const mark = (name) => performance.mark(`ski:${name}`);
 
 export const fmt = (n, digits = 0) => n == null || Number.isNaN(Number(n)) ? '–'
-  : Number(n).toLocaleString('en-GB', { maximumFractionDigits: digits, minimumFractionDigits: digits });
+  : Number(n).toLocaleString('en-GB', { maximumFractionDigits: digits, minimumFractionDigits: digits }).replace(/^-(0(\.0+)?)$/, '$1');   // -0.3 is 0, not -0
 export const metres = (m) => m == null ? '–' : m >= 1000 ? `${fmt(m / 1000, 1)} km` : `${fmt(m)} m`;
 export const degrees = (c) => c == null ? '–' : `${fmt(c)} °C`.replace('-', '−');
+/** From the lowest to the highest of a day, in a column whose head names the unit: "−12 to −5". */
+export const between = (lo, hi) => lo == null ? '–' : `${fmt(lo)} to ${fmt(hi)}`.replaceAll('-', '−');
 
 /** An HTML element. Strings become text nodes, so data never turns into markup. */
 export function h(tag, attrs = {}, ...children) {

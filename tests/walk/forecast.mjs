@@ -87,6 +87,8 @@ const answer = (route) => route.fulfill({ json: answerTo(route.request().url()),
 export async function standIn(context) {
   if (made) await context.route(SERVICE, answer);
 }
+/** Gives a context the made forecast whatever FORECAST says: where a check is of how a forecast is laid out, not of what it says. */
+export const madeFor = (context) => context.route(SERVICE, answer);
 /** Takes the made forecast away again: for a context that goes without a connection, where the service would not answer either. */
 export async function standDown(context) {
   if (made) await context.unroute(SERVICE, answer);

@@ -14,8 +14,8 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium, devices } from 'playwright-core';
 import { serve } from '../../scripts/serve.mjs';
-import { standIn } from './forecast.mjs';
-import { sizes } from './sizes.mjs';
+import { standIn, madeFor } from './forecast.mjs';
+import { sizes, sideways } from './sizes.mjs';
 
 const shots = process.argv[2] ?? 'out';
 const only = process.argv.slice(3);
@@ -942,9 +942,11 @@ try {
     await shot(weather, '7-forecast');
     await weather.close();
     print('The forecast for a route', outlook);
-    expect(outlook.shown && outlook.days.length === 5 && /^The next five days at the start in .+ \([\d,]+ m\) and at the highest point\.$/.test(outlook.note),
+    expect(outlook.shown && outlook.days.length === 5 && /^The next five days at the start in .+ \([\d,]+ m\) and at the highest point \([\d,]+ m\)\.$/.test(outlook.note),
       'the next five days where the route starts and at its highest point');
-    expect(outlook.heads[3] === 'Start' && /^At [\d,]+ m$/.test(outlook.heads[4]) && outlook.days.every((day) => /°C/.test(day)), 'with the temperatures of both places');
+    // a day's row: the day and its sky, what falls, the two ranges of temperature, the gusts; the unit is in the head
+    expect(outlook.heads.join('|') === 'Day|mm|Start °C|Top °C|Gusts' && outlook.days.every((day) => /^\w{3} \d+ [A-Z][a-z ]+ (–|[\d.]+) −?\d+ to −?\d+ −?\d+ to −?\d+ \d+$/.test(day)),
+      'with the temperatures of both places, the unit said once in the head');
 
     // ---- by public transport: the stop at each end of a route, of a stage and of a planned trip, SBB's timetable
     // between them, and the next connections back. The timetable service is not asked: these pages get their
@@ -1245,6 +1247,29 @@ try {
     await phone.evaluate(() => { document.getElementById('panel').scrollTop = 420; });
     await phone.screenshot({ path: join(shots, `${mode}-8b-phone-plan.png`) });
     await phoneContext.close();
+
+    // ---- the narrowest phone there is (320 px): a route's card with its weather is the widest thing in the panel.
+    // Nothing in it is wider than the panel, and neither the panel nor the page moves sideways. The forecast is a made one.
+    const narrowContext = await browser.newContext({ ...devices['iPhone SE'], serviceWorkers: 'block' });
+    await madeFor(narrowContext);
+    await narrowContext.route(/transport\.opendata\.ch/, (route) => route.abort('aborted'));
+    const narrow = await narrowContext.newPage();
+    watch(narrow);
+    await narrow.goto(`${url}#mode=${id}&route=${about.route}`);
+    await started(narrow);
+    await narrow.waitForFunction(() => !document.getElementById('outlook').hidden, null, { timeout: 30_000 });
+    const slim = { width: await narrow.evaluate(() => innerWidth), card: await narrow.evaluate(sideways),
+      day: await narrow.evaluate(() => { const cell = document.querySelector('#outlook tbody td');
+        return { says: cell.textContent, skyUnder: cell.querySelector('.sky').getBoundingClientRect().top >= cell.querySelector('.day').getBoundingClientRect().bottom - 1 }; }) };
+    await narrow.evaluate(() => document.getElementById('outlook').scrollIntoView({ block: 'center' }));
+    await narrow.screenshot({ path: join(shots, `${mode}-8c-narrow-phone-weather.png`) });
+    await narrow.evaluate(() => skiApp.showView('routes'));
+    await narrow.evaluate(() => skiApp.closeRoute());
+    slim.list = await narrow.evaluate(sideways);
+    await narrowContext.close();
+    print('The narrowest phone', slim);
+    expect(slim.width === 320 && !slim.card.length && !slim.list.length, 'on the narrowest phone nothing is wider than the panel and nothing moves sideways: a route\'s card with its weather, the list');
+    expect(slim.day.skyUnder, 'there the sky of a day is written under the day, and the numbers keep their columns');
     print('A phone', small);
     const seen = [small.list, small.card, small.network, small.plan, small.planned];
     expect(seen.every((one) => !one.wider), 'on a phone nothing is wider than the screen: the list, a card, the network, the plan');

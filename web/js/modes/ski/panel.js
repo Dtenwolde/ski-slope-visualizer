@@ -20,8 +20,8 @@ const AREAS = `<div id="area-list">
   <h3>Freezing level over the next five days</h3>
   <p id="forecast-note" class="note"></p>
   <div id="frost-chart" class="chart"></div>
-  <table id="forecast">
-    <thead><tr><th>Day</th><th>Sky</th><th title="New snow at the top, cm">Snow</th><th title="Lowest and highest temperature at the top">Top °C</th><th title="Lowest and highest temperature at the base">Base °C</th><th title="Strongest gust at the top, km/h">Gusts</th></tr></thead>
+  <table id="forecast" class="days">
+    <thead><tr><th>Day</th><th title="New snow at the top, cm">Snow</th><th title="Lowest and highest temperature at the top">Top °C</th><th title="Lowest and highest temperature at the base">Base °C</th><th title="Strongest gust at the top, km/h">Gusts</th></tr></thead>
     <tbody></tbody>
   </table>
   <details>

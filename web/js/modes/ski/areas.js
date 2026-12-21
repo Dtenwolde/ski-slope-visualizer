@@ -1,12 +1,12 @@
 // The ski areas: the table of them, and one area's card with its snow and its forecast.
-import { $, h, fmt, degrees, when, swissTime, points } from '../../core/util.js';
+import { $, h, fmt, degrees, between, when, swissTime, points } from '../../core/util.js';
 import { sql, plainSql } from '../../core/db.js';
 import { map, setData, hover, mark } from '../../core/map.js';
 import { firstLine } from '../../core/status.js';
 import { showView } from '../../core/panel.js';
 import { toTop } from '../../core/layout.js';
 import { lineChart } from '../../core/chart.js';
-import { sky } from '../../core/forecast.js';
+import { dayCell } from '../../core/forecast.js';
 import { state, sync } from './state.js';
 import { pisteBar } from './piste.js';
 import { DANGER } from './danger.js';
@@ -46,7 +46,6 @@ export async function drawSnowCircles() {
   setData('snow', points(rows));
 }
 
-const range = (lo, hi) => lo == null ? '–' : `${fmt(lo)} to ${fmt(hi)}`.replaceAll('-', '−');
 
 export async function selectArea(id, { fly = true } = {}) {
   const [area] = await sql(`
@@ -135,11 +134,10 @@ function drawForecast(area, forecast) {
     aria: `Height of the freezing level at ${area.name} over the next five days, against the top at ${fmt(top)} m and the base at ${fmt(base)} m.`,
   });
   $('forecast').tBodies[0].replaceChildren(...days.map((day) => h('tr', {},
-    h('td', {}, when(`${day.date}T00:00`, { weekday: 'short', day: 'numeric' })),
-    h('td', {}, sky(day.code)),
+    dayCell(day.date, day.code),
     h('td', {}, day.snow ? fmt(day.snow, day.snow < 10 ? 1 : 0) : '–'),
-    h('td', {}, range(day.topMin, day.topMax)),
-    h('td', {}, range(day.baseMin, day.baseMax)),
+    h('td', {}, between(day.topMin, day.topMax)),
+    h('td', {}, between(day.baseMin, day.baseMax)),
     h('td', {}, fmt(day.gusts)))));
   $('frost-table').tBodies[0].replaceChildren(...hours.map((hour) => h('tr', {},
     h('td', {}, when(hour.time, { weekday: 'short', hour: '2-digit', minute: '2-digit' })),

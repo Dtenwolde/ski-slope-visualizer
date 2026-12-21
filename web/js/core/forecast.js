@@ -1,4 +1,6 @@
 // Open-Meteo, a forecast service that a browser may ask directly.
+import { h, when } from './util.js';
+
 export const OPEN_METEO = 'https://api.open-meteo.com/v1/forecast';
 export const ZURICH = 'timezone=Europe%2FZurich';
 
@@ -9,6 +11,14 @@ const WMO = [
 ];
 /** A WMO weather code in a word or two. */
 export const sky = (code) => code == null ? '–' : (WMO.find(([upTo]) => code <= upTo) ?? WMO.at(-1))[1];
+
+/**
+ * The first cell of a day's row in a forecast table (class "days"): the day and its sky.
+ * They share a cell so that a narrow panel can put the sky under the day (style.css): as
+ * two columns they made the table wider than a phone.
+ */
+export const dayCell = (date, code) => h('td', {},
+  h('span', { class: 'day' }, when(`${date}T00:00`, { weekday: 'short', day: 'numeric' })), ' ', h('span', { class: 'sky' }, sky(code)));
 
 export async function getJSON(url) {
   const response = await fetch(url);

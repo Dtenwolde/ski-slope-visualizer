@@ -1,12 +1,12 @@
 // The routes: the table of them, and one route's card with its GPX file, its heights, its
 // stages and the forecast along it.
-import { $, h, fmt, degrees, collection, bounds, spell, when, shapeOf } from '../../core/util.js';
+import { $, h, fmt, between, collection, bounds, spell, shapeOf } from '../../core/util.js';
 import { sql, plainSql } from '../../core/db.js';
 import { setData, hover, fitTo, badge } from '../../core/map.js';
 import { firstLine } from '../../core/status.js';
 import { showView } from '../../core/panel.js';
 import { toTop } from '../../core/layout.js';
-import { sky } from '../../core/forecast.js';
+import { dayCell } from '../../core/forecast.js';
 import { download } from '../../core/gpx.js';
 import { wayProfile, wayGpx } from '../../core/way.js';
 import { config, seconds } from './config.js';
@@ -212,18 +212,14 @@ async function drawShown({ fit = false } = {}) {
     const days = await loadOutlook(`${config.id}-${route.id}-${back ? 'back' : 'out'}-${state.stage ?? 'all'}`,
       { lon, lat, height }, { lon: top.at[0], lat: top.at[1], height: top.height });
     if (card?.route !== route || card.back !== back || (picked?.nr ?? null) !== state.stage) return;   // the card has moved on
-    const range = ([lo, hi]) => lo == null ? '–' : `${fmt(lo)} to ${degrees(hi)}`.replaceAll('-', '−');
-    table.tHead.rows[0].cells[3].textContent = 'Start';
-    table.tHead.rows[0].cells[4].textContent = `At ${fmt(top.height)} m`;
     table.tBodies[0].replaceChildren(...days.map((day) => h('tr', {},
-      h('td', {}, when(`${day.date}T00:00`, { weekday: 'short', day: 'numeric' })),
-      h('td', {}, sky(day.code)),
+      dayCell(day.date, day.code),
       h('td', {}, day.wet ? fmt(day.wet, day.wet < 10 ? 1 : 0) : '–'),
-      h('td', {}, range(day.start)),
-      h('td', {}, range(day.top)),
+      h('td', {}, between(...day.start)),
+      h('td', {}, between(...day.top)),
       h('td', {}, fmt(day.gusts)))));
     table.hidden = false;
-    note.textContent = `The next five days at the start in ${from} (${fmt(height)} m) and at the highest point.`;
+    note.textContent = `The next five days at the start in ${from} (${fmt(height)} m) and at the highest point (${fmt(top.height)} m).`;
   } catch (error) {
     note.textContent = `No forecast: ${firstLine(error)}`;
   }

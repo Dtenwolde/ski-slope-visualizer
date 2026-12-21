@@ -27,6 +27,12 @@ export function wireLayout({ beforeCopy = () => {} } = {}) {
     const view = document.querySelector('.view:not([hidden])');
     if (view) left.set(view, Math.max(0, $('panel').scrollTop - topOf(view)));
   }, { passive: true });
+  // The panel and its views move up and down only (style.css). Should something in them be
+  // wider than they are after all, and a browser move one sideways to show it (to what the
+  // keyboard is on, say), it is put back: the tabs and the search stay where they are.
+  $('panel').addEventListener('scroll', ({ target }) => {
+    if (target.scrollLeft && (target === $('panel') || target.classList.contains('view'))) target.scrollLeft = 0;
+  }, { capture: true, passive: true });
   onView((key) => {
     const view = $(`view-${key}`);
     if (view === shown) return;

@@ -27,7 +27,8 @@ body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: 
 #handle { display: none; }
 /* The header, the search and the tabs stay put; the view under them scrolls on its own. */
 #panel { display: flex; flex-direction: column; min-height: 0; padding: 14px 16px 10px; border-right: 1px solid var(--hairline); }
-.view { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -16px; padding: 4px 16px 16px; }
+/* A view moves up and down only: what is in it fits its width, and what did not would be cut off, not scrolled to. */
+.view { flex: 1; min-height: 0; overflow: hidden auto; margin: 0 -16px; padding: 4px 16px 16px; }
 #stage { display: grid; grid-template-rows: minmax(0, 1fr); min-width: 0; min-height: 0; }
 #map { position: relative; min-width: 0; min-height: 0; }
 #map.picking canvas { cursor: crosshair !important; }
@@ -85,6 +86,11 @@ th, td { text-align: right; padding: 4px 0 4px 8px; border-bottom: 1px solid var
 th { font-weight: 500; font-size: 12px; color: var(--text-secondary); }
 th:first-child, td:first-child { text-align: left; padding-left: 0; }
 tfoot td { font-weight: 600; border-bottom: 0; }
+/* A forecast by the day (an area's, a route's): the day and its sky share the first column, side by side
+   where there is room; where there is not, the sky goes under the day before the table gets wider than the panel. */
+.days td:first-child { white-space: normal; }
+.days :is(.day, .sky) { display: inline-block; white-space: nowrap; }
+.days .day { min-width: 50px; }
 th[data-sort] { cursor: pointer; user-select: none; }
 th[data-sort]:hover { color: var(--text-primary); }
 th[aria-sort=ascending]::after { content: " ▲"; font-size: 9px; }
@@ -96,6 +102,8 @@ th[aria-sort=descending]::after { content: " ▼"; font-size: 9px; }
 .list tbody tr[aria-selected=true] td:first-child { box-shadow: inset 3px 0 0 var(--accent); padding-left: 8px; }
 .list td small { color: var(--text-secondary); }
 #areas td:first-child { max-width: 215px; overflow: hidden; text-overflow: ellipsis; }
+/* What the runs in view are told apart by goes onto two lines before its table gets wider than the panel. */
+#stats td:first-child { white-space: normal; }
 /* The name takes the room the numbers leave, and is cut short where that is not enough. */
 .list td.name { width: 100%; max-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .list .name { text-align: left; }
@@ -271,7 +279,7 @@ h2 small { font-weight: 400; font-size: 12px; color: var(--text-secondary); }
   /* The whole panel scrolls, and of what is above a view only the tabs stay at its top: the row
      with the search and the switch between modes go up with what is read, and are back
      when the panel is scrolled to its top. That leaves a view the room they took. */
-  #panel { padding: 0 12px; overflow-y: auto; overscroll-behavior: contain; --tabs-h: 36px; }
+  #panel { padding: 0 12px; overflow: hidden auto; overscroll-behavior: contain; --tabs-h: 36px; }
   #panel > * { flex-shrink: 0; }
   /* A view is at least as high as the panel under the tabs: with little in it, what went up stays up. */
   .view { order: 2; flex: 1 0 auto; min-height: calc(100% - var(--tabs-h)); overflow: visible; margin: 0 -12px; padding: 4px 12px 16px; }
@@ -302,6 +310,14 @@ h2 small { font-weight: 400; font-size: 12px; color: var(--text-secondary); }
   #panel .end b, #stops b { font-size: 13px; }
   #tabs button[data-count]::after { min-width: 18px; border-radius: 9px; font-size: 13px; line-height: 18px; }
   .chart .axis text, .chart .ref text, .chart .spans text { font-size: 13px; }
+  /* An area's name gets the room its numbers leave, and is cut short there: the table is as wide as the panel, whatever that is. */
+  #areas td:first-child { width: 100%; max-width: 0; }
+  /* A phone, upright or on its side: the forecast's sky goes under its day, on one line or on two, so that the
+     numbers keep their columns on the narrowest of them. */
+  @media (max-width: 480px), (max-height: 500px) {
+    .days .sky { display: block; white-space: normal; color: var(--text-secondary); }
+    .days :is(th, td):not(:first-child) { padding-left: 6px; }
+  }
   /* The avalanche key as a strip along the bottom of the small map: the five levels by number, the notes on one run of text. */
   #danger-key { right: 48px; bottom: 8px; width: auto; padding: 5px 10px 6px; font-size: 12px; line-height: 1.35; }
   #danger-key strong { margin-right: 8px; }
@@ -317,11 +333,9 @@ h2 small { font-weight: 400; font-size: 12px; color: var(--text-secondary); }
   #handle { grid-row: 2; position: relative; z-index: 5; display: grid; place-items: center; height: 22px; cursor: row-resize; touch-action: none; border-top: 1px solid var(--hairline); }
   #handle::before { content: ""; width: 40px; height: 4px; border-radius: 2px; background: var(--border); }
   #panel { grid-row: 3; border-right: 0; }
-  #areas td:first-child { max-width: 46vw; }
 }
 @media (max-height: 500px) and (orientation: landscape) {
   #app { grid-template-columns: min(340px, 44vw) minmax(0, 1fr); }
-  #areas td:first-child { max-width: 150px; }
 }
 
 /* ---- Fingers: bigger things to hit, and text fields that iOS does not zoom into. */
