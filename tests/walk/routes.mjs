@@ -212,7 +212,8 @@ try {
     const facts = await one(page, `SELECT name, km, ascent_m, descent_m, one_way, from_place, to_place,
       (SELECT count(*) FROM stage s WHERE s.route_id = r.id AND s.variant <> 'back') AS stages FROM route r WHERE id = ${about.route}`);
     await page.locator('#routes tbody tr', { hasText: facts.name }).first().click();
-    await page.waitForFunction(() => document.querySelector('#card-chart svg') && !document.getElementById('card-gpx').hidden);
+    // the card of this route, and not what the one opened before it has left behind
+    await page.waitForFunction((id) => skiApp.state.route?.id === id && document.querySelector('#card-chart svg') && !document.getElementById('card-gpx').hidden, about.route);
     await settle(page);
     const card = {
       name: await content(page, '#card-name'), way: await content(page, '#card-way'), facts: await rows(page, '#card-facts dd'),
